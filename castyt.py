@@ -399,8 +399,11 @@ class Player:
         if entry.get("content_type"):
             # A Navidrome stream is already a plain audio URL; resolving it
             # through yt-dlp would fail.
-            url, title, content_type = entry["url"], entry.get("title"), entry["content_type"]
-            thumb, stream_type = entry.get("thumb"), "BUFFERED"
+            # Copied because pychromecast appends the thumb to it.
+            metadata = dict(entry.get("cast_metadata") or {})
+            url, title = entry["url"], metadata.get("title") or entry.get("title")
+            content_type, thumb, stream_type = entry["content_type"], entry.get("thumb"), "BUFFERED"
+            extra = {"media_info": {"metadata": metadata}} if metadata else {}
         else:
             stream = StreamInfo(entry["url"], cast_info=device._cast.cast_info)
             url, title, content_type = (
@@ -409,6 +412,7 @@ class Player:
                 stream.guessed_content_type,
             )
             thumb, stream_type = stream.video_thumbnail, stream.stream_type
+            extra = {}
         device.controller.prep_app()
         device.controller.play_media_url(
             url,
@@ -417,6 +421,7 @@ class Player:
             thumb=thumb,
             stream_type=stream_type,
             current_time=current_time,
+            **extra,
         )
         self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)

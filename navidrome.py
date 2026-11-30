@@ -193,6 +193,14 @@ def _entry(song, album):
         "url": stream_url(song["id"]),
         "content_type": _content_type(song),
         "thumb": cover_url(album_id) if album_id else None,
+        # Music-track metadata gives senders like Android's media controls
+        # separate title, artist and album fields.
+        "cast_metadata": {
+            "metadataType": 3,
+            "title": song.get("title") or "Unknown",
+            "artist": song.get("artist") or album.get("artist") or "",
+            "albumName": album.get("name") or song.get("album") or "",
+        },
     }
 
 
@@ -224,5 +232,14 @@ def stream_url(song_id):
     return _api_url("stream", {"id": song_id, "format": _stream_format()})
 
 
-def cover_url(album_id):
-    return _api_url("getCoverArt", {"id": album_id, "size": 300})
+def cover_art(album_id, size=600):
+    """Download an album cover, for chat clients that can't reach the server."""
+    try:
+        with urllib.request.urlopen(cover_url(album_id, size), timeout=_timeout()) as response:  # noqa: S310
+            return response.read()
+    except Exception as exc:
+        raise NavidromeUnavailable(f"Navidrome getCoverArt request failed: {exc}") from exc
+
+
+def cover_url(album_id, size=300):
+    return _api_url("getCoverArt", {"id": album_id, "size": size})

@@ -229,6 +229,7 @@ def _callback_update(user_id=1, data="choice:abc"):
         data=data,
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
+        message=SimpleNamespace(reply_photo=AsyncMock(), delete=AsyncMock()),
     )
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=user_id, full_name="Test User"),
@@ -357,14 +358,43 @@ def test_on_choice_plays_the_selected_album(monkeypatch):
     entries = [{"id": "s1", "title": "One More Time", "url": "http://nav/1"}]
     album = {**_album(), "entries": entries}
     monkeypatch.setattr(bot.navidrome, "album_entries", lambda album_id: album)
-    play_mock = Mock(return_value=("One More Time", "http://nav/1"))
+    cover = Mock(return_value=b"jpeg")
+    monkeypatch.setattr(bot.navidrome, "cover_art", cover)
+    play_mock = Mock(return_value=("One More Time", None))
     monkeypatch.setattr(bot.player, "play_entries", play_mock)
 
     _run(bot._on_choice(update, context))
 
     play_mock.assert_called_once_with(entries, "Discovery")
+    cover.assert_called_once_with("a1")
+    message = update.callback_query.message
+    message.reply_photo.assert_awaited_once()
+    sent = message.reply_photo.await_args.kwargs
+    assert sent["photo"] == b"jpeg"
+    assert "Now playing album: Discovery — Daft Punk" in sent["caption"]
+    assert sent["do_quote"] is False
+    message.delete.assert_awaited_once()
+
+
+def test_on_choice_falls_back_to_text_without_a_cover(monkeypatch):
+    token = bot._remember_choice({"kind": "album", "album": _album()})
+    update = _callback_update(data=f"choice:{token}")
+    entries = [{"id": "s1", "title": "One More Time", "url": "http://nav/1"}]
+    monkeypatch.setattr(
+        bot.navidrome, "album_entries", lambda album_id: {**_album(), "entries": entries}
+    )
+
+    def no_cover(album_id):
+        raise bot.navidrome.NavidromeUnavailable("no cover")
+
+    monkeypatch.setattr(bot.navidrome, "cover_art", no_cover)
+    monkeypatch.setattr(bot.player, "play_entries", Mock(return_value=("One More Time", None)))
+
+    _run(bot._on_choice(update, _context()))
+
     last_edit = update.callback_query.edit_message_text.await_args_list[-1]
     assert "Now playing album" in last_edit.args[0]
+    update.callback_query.message.reply_photo.assert_not_awaited()
 
 
 def test_on_choice_plays_the_selected_song(monkeypatch):
@@ -373,14 +403,18 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
     context = _context()
     entry = {"id": "s1", "title": "One More Time", "url": "http://nav/1"}
     monkeypatch.setattr(bot.navidrome, "song_entry", lambda song_id: entry)
-    play_mock = Mock(return_value=("One More Time", "http://nav/1"))
+    cover = Mock(return_value=b"jpeg")
+    monkeypatch.setattr(bot.navidrome, "cover_art", cover)
+    play_mock = Mock(return_value=("One More Time", None))
     monkeypatch.setattr(bot.player, "play_entries", play_mock)
 
     _run(bot._on_choice(update, context))
 
     play_mock.assert_called_once_with([entry], "One More Time")
-    last_edit = update.callback_query.edit_message_text.await_args_list[-1]
-    assert "Now playing: One More Time" in last_edit.args[0]
+    cover.assert_called_once_with("a1")
+    sent = update.callback_query.message.reply_photo.await_args.kwargs
+    assert sent["photo"] == b"jpeg"
+    assert sent["caption"] == "Now playing: One More Time"
 
 
 def test_on_choice_searches_youtube(monkeypatch):

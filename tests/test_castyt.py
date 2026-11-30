@@ -1082,6 +1082,12 @@ _NAVIDROME_ENTRY = {
     "url": "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt",
     "content_type": "audio/mpeg",
     "thumb": "http://navidrome/rest/getCoverArt.view?id=a1",
+    "cast_metadata": {
+        "metadataType": 3,
+        "title": "One More Time",
+        "artist": "Daft Punk",
+        "albumName": "Discovery",
+    },
 }
 
 
@@ -1110,12 +1116,15 @@ def test_play_entries_plays_a_direct_url_without_yt_dlp(monkeypatch):
     assert player._current_content_id == entries[0]["url"]
     device.controller.play_media_url.assert_called_once_with(
         entries[0]["url"],
-        title=entries[0]["title"],
+        title="One More Time",
         content_type="audio/mpeg",
         thumb=entries[0]["thumb"],
         stream_type="BUFFERED",
         current_time=None,
+        media_info={"metadata": _NAVIDROME_ENTRY["cast_metadata"]},
     )
+    sent = device.controller.play_media_url.call_args.kwargs["media_info"]["metadata"]
+    assert sent is not entries[0]["cast_metadata"]
 
 
 def test_play_entries_rejects_an_empty_queue():

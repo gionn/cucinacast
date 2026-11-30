@@ -385,3 +385,59 @@ def test_timeout_falls_back_to_default_when_not_positive(configured, monkeypatch
     monkeypatch.setenv("NAVIDROME_TIMEOUT", value)
 
     assert navidrome._timeout() == navidrome.DEFAULT_TIMEOUT
+
+
+def test_album_entries_carry_music_track_metadata_for_the_cast_receiver(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {
+            "album": {
+                "id": "a1",
+                "name": "Album One",
+                "artist": "Band",
+                "song": [{"id": "s1", "title": "First", "artist": "Singer"}],
+            }
+        },
+    )
+
+    entry = navidrome.album_entries("a1")["entries"][0]
+
+    assert entry.get("cast_metadata") == {
+        "metadataType": 3,
+        "title": "First",
+        "artist": "Singer",
+        "albumName": "Album One",
+    }
+
+
+def test_cover_art_downloads_the_album_image(configured, monkeypatch):
+    opened = []
+
+    class _Image:
+        def read(self):
+            return b"\xff\xd8jpeg"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc_info):
+            return False
+
+    def fake_urlopen(url, timeout):
+        opened.append(url)
+        return _Image()
+
+    monkeypatch.setattr(navidrome.urllib.request, "urlopen", fake_urlopen)
+
+    assert navidrome.cover_art("a1") == b"\xff\xd8jpeg"
+    assert "/rest/getCoverArt.view?" in opened[0]
+    assert _query(opened[0])["id"] == ["a1"]
+    assert _query(opened[0])["size"] == ["600"]
+
+
+def test_cover_art_wraps_failures(configured, monkeypatch):
+    monkeypatch.setattr(navidrome.urllib.request, "urlopen", Mock(side_effect=OSError("down")))
+
+    with pytest.raises(navidrome.NavidromeUnavailable):
+        navidrome.cover_art("a1")

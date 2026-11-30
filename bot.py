@@ -204,6 +204,20 @@ async def _play_youtube_choice(callback, query):
     await _play_youtube(callback.edit_message_text, query)
 
 
+async def _say_with_cover(callback, text, album_id):
+    """Send the reply as the album cover; Telegram can't fetch it from the LAN."""
+    try:
+        cover = await asyncio.to_thread(navidrome.cover_art, album_id) if album_id else None
+    except navidrome.NavidromeUnavailable as exc:
+        logger.warning("No cover art for album %r: %s", album_id, exc)
+        cover = None
+    if not cover:
+        await callback.edit_message_text(text)
+        return
+    await callback.message.reply_photo(photo=cover, caption=text, do_quote=False)
+    await callback.message.delete()
+
+
 async def _play_album_choice(callback, album):
     await callback.edit_message_text(f"Loading album: {_album_label(album)}...")
     try:
@@ -215,7 +229,9 @@ async def _play_album_choice(callback, album):
         logger.exception("Failed to play album %r", album.get("name"))
         await callback.edit_message_text(f"Couldn't play that album: {exc}")
         return
-    await callback.edit_message_text(f"Now playing album: {_album_label(selected)}\n{title}")
+    await _say_with_cover(
+        callback, f"Now playing album: {_album_label(selected)}\n{title}", selected["id"]
+    )
 
 
 async def _play_song_choice(callback, song):
@@ -229,7 +245,7 @@ async def _play_song_choice(callback, song):
         logger.exception("Failed to play track %r", song.get("title"))
         await callback.edit_message_text(f"Couldn't play that: {exc}")
         return
-    await callback.edit_message_text(_playing_text(title, url))
+    await _say_with_cover(callback, _playing_text(title, url), song.get("album_id"))
 
 
 async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
