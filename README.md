@@ -158,8 +158,8 @@ Nest Mini.
   same query when the queue runs out and going until `/stop`. Unplayable results
   (private/removed videos) are skipped automatically.
 - `/announce <text>` — speak a custom message on the Nest Mini, interrupting current
-  playback, then resume it from approximately where it left off (a Navidrome track
-  restarts from the beginning). Same two-step prompt as `/play` if sent with no text.
+  playback, then resume it from approximately where it left off. Same two-step prompt
+  as `/play` if sent with no text.
 - `/nowplaying` — show the current track and its playback state.
 - `/skip` — skip to the next queued result.
 - `/stop` — stop playback and clear the queue.

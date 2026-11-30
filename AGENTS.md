@@ -81,8 +81,8 @@ service first when you also trigger `/announce`, since both write
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
     passed back as `current_time`. The resume re-resolves the stream, so the
-    content id changes. Navidrome entries restart at 0, since a stream transcoded on
-    the fly may not be seekable. If the resume fails, it falls back to
+    content id changes. Navidrome's transcoded MP3 streams accept range requests,
+    so they resume the same way. If the resume fails, it falls back to
     `_try_play_locked` instead of stopping. Content ids are logged without their
     query string, which carries the Navidrome auth token.
   - A heartbeat thread started by `play_search` samples the device every

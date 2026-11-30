@@ -290,13 +290,10 @@ class Player:
         self._clear_announcing()
         if not 0 <= self.index < len(self.queue):
             return
-        entry = self.queue[self.index]
-        title = entry.get("title")
-        # A stream Navidrome transcodes on the fly may not be seekable.
-        resume_at = None if entry.get("content_type") else self._interrupted_at_seconds
+        title = self.queue[self.index].get("title")
         try:
-            self._play_current_locked(current_time=resume_at)
-            logger.info("Resumed %r at %.1fs", title, resume_at or 0)
+            self._play_current_locked(current_time=self._interrupted_at_seconds)
+            logger.info("Resumed %r at %.1fs", title, self._interrupted_at_seconds or 0)
             return
         except DeviceUnavailable:
             logger.warning("Speaker unavailable; not resuming %r after announcement", title)

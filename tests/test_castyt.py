@@ -1210,7 +1210,7 @@ def test_play_search_keeps_the_query_to_grow_the_queue(monkeypatch):
         player._stop_polling()
 
 
-def test_resume_restarts_a_navidrome_track_after_announcement(monkeypatch):
+def test_resume_seeks_into_a_navidrome_track_after_announcement(monkeypatch):
     device = _FakeDevice()
     monkeypatch.setattr(castyt, "_get_device", lambda: device)
     player = _navidrome_player()
@@ -1223,7 +1223,7 @@ def test_resume_restarts_a_navidrome_track_after_announcement(monkeypatch):
         )
     )
 
-    assert device.controller.play_media_url.call_args.kwargs["current_time"] is None
+    assert device.controller.play_media_url.call_args.kwargs["current_time"] == 120.0
 
 
 def test_navidrome_plays_are_not_recorded_in_youtube_history(monkeypatch):
