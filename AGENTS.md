@@ -72,18 +72,19 @@ service first when you also trigger `/announce`, since both write
     which `announce.py` gives a fresh token per call so a replaced announcement
     cannot be mistaken for the current one. Media the user started on the speaker
     is never taken over, and `_grow_queue_locked` re-searches the current query
-    (refusing to run without one) when the queue empties. It does nothing when
-    `source == "navidrome"`: an album queue is finite and is cleared when its last
-    track ends.
+    when the queue empties. A queue without a query is finite: `play_entries`
+    starts one for a Navidrome album or track, and it is cleared when its last
+    track ends. Only queries are recorded in `plays`.
   - Entries carrying `content_type` are played as-is (a Navidrome stream URL)
     rather than through `StreamInfo`, since yt-dlp cannot resolve them.
-    `play_entries` starts such a queue; `play_search` marks `source="youtube"`.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
     passed back as `current_time`. The resume re-resolves the stream, so the
-    content id changes. If the resume fails, it falls back to `_try_play_locked`
-    instead of stopping.
+    content id changes. Navidrome entries restart at 0, since a stream transcoded on
+    the fly may not be seekable. If the resume fails, it falls back to
+    `_try_play_locked` instead of stopping. Content ids are logged without their
+    query string, which carries the Navidrome auth token.
   - A heartbeat thread started by `play_search` samples the device every
     `HEARTBEAT_INTERVAL_SECONDS` to catch a reboot or network dropout, which
     produce no status event; when the device has stopped on its own it clears

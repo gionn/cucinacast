@@ -1,5 +1,6 @@
 """Optional Navidrome backend: search albums and songs, stream them directly."""
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -50,10 +51,13 @@ def _timeout():
     if not value:
         return DEFAULT_TIMEOUT
     try:
-        return float(value)
+        timeout = float(value)
     except ValueError:
+        timeout = 0
+    if timeout <= 0:
         logger.warning("Ignoring invalid NAVIDROME_TIMEOUT=%r", value)
         return DEFAULT_TIMEOUT
+    return timeout
 
 
 def _stream_format():
@@ -77,8 +81,6 @@ def _auth_params():
 
 def _api_url(method, params):
     url, _, _ = _config()
-    if not url:
-        raise NavidromeUnavailable("Navidrome is not configured")
     query = {**_auth_params(), **params}
     return f"{url.rstrip('/')}/rest/{method}.view?{urllib.parse.urlencode(query)}"
 
@@ -98,9 +100,19 @@ def _request(method, params):
     if not isinstance(body, dict):
         raise NavidromeUnavailable(f"Navidrome {method} returned an unexpected response")
     if body.get("status") != "ok":
-        message = (body.get("error") or {}).get("message") or f"Navidrome {method} failed"
+        error = body.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        message = message or f"Navidrome {method} failed"
         raise NavidromeUnavailable(message)
     return body
+
+
+@contextlib.contextmanager
+def _parsing(method):
+    try:
+        yield
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise NavidromeUnavailable(f"Navidrome {method} returned malformed data: {exc!r}") from exc
 
 
 def _as_list(value):
@@ -136,8 +148,6 @@ def _with_song_albums(albums, songs, limit):
             continue
         seen.add(album_id)
         merged.append({"id": album_id, "name": song["album"], "artist": song["artist"]})
-        if len(merged) >= limit:
-            break
     return merged[:limit]
 
 
@@ -153,10 +163,11 @@ def search(query, album_limit=ALBUM_LIMIT, song_limit=SONG_LIMIT):
             "artistCount": 0,
         },
     )
-    result = body.get("searchResult3") or {}
-    albums = [_album(item) for item in _as_list(result.get("album"))]
-    songs = [_song(item) for item in _as_list(result.get("song"))]
-    return {"albums": _with_song_albums(albums, songs, album_limit), "songs": songs}
+    with _parsing("search3"):
+        result = body.get("searchResult3") or {}
+        albums = [_album(item) for item in _as_list(result.get("album"))]
+        songs = [_song(item) for item in _as_list(result.get("song"))]
+        return {"albums": _with_song_albums(albums, songs, album_limit), "songs": songs}
 
 
 def _track_title(song, album):
@@ -168,10 +179,10 @@ def _track_title(song, album):
 
 
 def _content_type(song):
-    if _stream_format() != "raw":
-        return "audio/mpeg"
-    suffix = (song.get("suffix") or "").lower()
-    return _MIME_TYPES.get(suffix, "audio/mpeg")
+    stream_format = _stream_format()
+    if stream_format == "raw":
+        stream_format = song.get("suffix") or ""
+    return _MIME_TYPES.get(stream_format.lower(), "audio/mpeg")
 
 
 def _entry(song, album):
@@ -187,24 +198,26 @@ def _entry(song, album):
 
 def album_entries(album_id):
     body = _request("getAlbum", {"id": album_id})
-    album = body.get("album") or {}
-    songs = _as_list(album.get("song"))
-    if not songs:
-        raise NavidromeUnavailable("The album has no songs")
-    return {
-        "id": album.get("id") or album_id,
-        "name": album.get("name") or "",
-        "artist": album.get("artist") or "",
-        "entries": [_entry(song, album) for song in songs],
-    }
+    with _parsing("getAlbum"):
+        album = body.get("album") or {}
+        songs = _as_list(album.get("song"))
+        if not songs:
+            raise NavidromeUnavailable("The album has no songs")
+        return {
+            "id": album.get("id") or album_id,
+            "name": album.get("name") or "",
+            "artist": album.get("artist") or "",
+            "entries": [_entry(song, album) for song in songs],
+        }
 
 
 def song_entry(song_id):
     body = _request("getSong", {"id": song_id})
-    song = body.get("song") or {}
-    if not song:
-        raise NavidromeUnavailable("The song was not found")
-    return _entry(song, {})
+    with _parsing("getSong"):
+        song = body.get("song") or {}
+        if not song:
+            raise NavidromeUnavailable("The song was not found")
+        return _entry(song, {})
 
 
 def stream_url(song_id):

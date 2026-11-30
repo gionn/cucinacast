@@ -323,3 +323,65 @@ def test_search_tracks_are_normalised(configured, monkeypatch):
             "album": "",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"album": [{"name": "No id"}]},
+        {"song": [{"title": "No id"}]},
+        {"album": ["not an object"]},
+        ["not", "an", "object"],
+    ],
+)
+def test_search_wraps_malformed_results(configured, monkeypatch, result):
+    monkeypatch.setattr(navidrome, "_request", lambda method, params: {"searchResult3": result})
+
+    with pytest.raises(navidrome.NavidromeUnavailable):
+        navidrome.search("query")
+
+
+def test_album_entries_wraps_malformed_songs(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {"album": {"id": "a1", "song": [{"title": "No id"}]}},
+    )
+
+    with pytest.raises(navidrome.NavidromeUnavailable):
+        navidrome.album_entries("a1")
+
+
+@pytest.mark.parametrize(
+    ("stream_format", "content_type"),
+    [("mp3", "audio/mpeg"), ("opus", "audio/ogg"), ("aac", "audio/aac"), ("weird", "audio/mpeg")],
+)
+def test_song_entry_content_type_matches_the_transcoded_format(
+    configured, monkeypatch, stream_format, content_type
+):
+    monkeypatch.setenv("NAVIDROME_FORMAT", stream_format)
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {"song": {"id": "s1", "title": "Song", "suffix": "flac"}},
+    )
+
+    assert navidrome.song_entry("s1")["content_type"] == content_type
+
+
+def test_request_surfaces_non_object_api_errors(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome.urllib.request,
+        "urlopen",
+        Mock(return_value=_Response({"subsonic-response": {"status": "failed", "error": "bad"}})),
+    )
+
+    with pytest.raises(navidrome.NavidromeUnavailable):
+        navidrome.search("query")
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_timeout_falls_back_to_default_when_not_positive(configured, monkeypatch, value):
+    monkeypatch.setenv("NAVIDROME_TIMEOUT", value)
+
+    assert navidrome._timeout() == navidrome.DEFAULT_TIMEOUT

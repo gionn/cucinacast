@@ -76,16 +76,20 @@ def _is_allowed(update: Update) -> bool:
     return update.effective_user.id in ALLOWED_USER_IDS or update.effective_user.id == OWNER_USER_ID
 
 
-async def _deny(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user = update.effective_user
-    await update.message.reply_text(
-        f"Not authorized to use this bot. Your Telegram user id: {user.id}"
-    )
+async def _notify_owner(context: ContextTypes.DEFAULT_TYPE, user) -> None:
     if OWNER_USER_ID and OWNER_USER_ID != user.id:
         await context.bot.send_message(
             chat_id=OWNER_USER_ID,
             text=f"Unauthorized access attempt from user id {user.id} ({user.full_name}).",
         )
+
+
+async def _deny(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    await update.message.reply_text(
+        f"Not authorized to use this bot. Your Telegram user id: {user.id}"
+    )
+    await _notify_owner(context, user)
 
 
 _awaiting_play_text = set()
@@ -116,16 +120,16 @@ def _shorten(text):
     return text[: BUTTON_LABEL_LENGTH - 1] + "…"
 
 
-def _album_label(album):
-    name = album.get("name") or "Unknown album"
-    artist = album.get("artist")
+def _label(name, artist):
     return _shorten(f"{name} — {artist}" if artist else name)
 
 
+def _album_label(album):
+    return _label(album.get("name") or "Unknown album", album.get("artist"))
+
+
 def _song_label(song):
-    title = song.get("title") or "Unknown track"
-    artist = song.get("artist")
-    return _shorten(f"{title} — {artist}" if artist else title)
+    return _label(song.get("title") or "Unknown track", song.get("artist"))
 
 
 def _playing_text(title, url, state=None):
@@ -144,24 +148,18 @@ def _remember_choice(choice):
     return token
 
 
+def _button(label, choice):
+    return [InlineKeyboardButton(label, callback_data=CALLBACK_PREFIX + _remember_choice(choice))]
+
+
 def _choice_keyboard(query, found):
-    rows = []
-    for album in found["albums"]:
-        token = _remember_choice({"kind": "album", "album": album, "query": query})
-        rows.append(
-            [InlineKeyboardButton(_album_label(album), callback_data=f"{CALLBACK_PREFIX}{token}")]
-        )
-    for song in found["songs"]:
-        token = _remember_choice({"kind": "song", "song": song, "query": query})
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"♪ {_song_label(song)}", callback_data=f"{CALLBACK_PREFIX}{token}"
-                )
-            ]
-        )
-    token = _remember_choice({"kind": "youtube", "query": query})
-    rows.append([InlineKeyboardButton("Search YouTube", callback_data=f"{CALLBACK_PREFIX}{token}")])
+    rows = [
+        _button(_album_label(album), {"kind": "album", "album": album}) for album in found["albums"]
+    ]
+    rows += [
+        _button(f"♪ {_song_label(song)}", {"kind": "song", "song": song}) for song in found["songs"]
+    ]
+    rows.append(_button("Search YouTube", {"kind": "youtube", "query": query}))
     return InlineKeyboardMarkup(rows)
 
 
@@ -182,35 +180,28 @@ async def _do_play(update: Update, context: ContextTypes.DEFAULT_TYPE, query: st
             return
         logger.info("No Navidrome match for %r; searching YouTube", query)
 
+    await _play_youtube(update.message.reply_text, query)
+
+
+async def _play_youtube(say, query):
     try:
         title, url = await asyncio.to_thread(player.play_search, query)
     except Exception as exc:
         logger.exception("Failed to search/cast %r", query)
-        await update.message.reply_text(f"Couldn't play that: {exc}")
+        await say(f"Couldn't play that: {exc}")
         return
-
-    await update.message.reply_text(_playing_text(title, url))
+    await say(_playing_text(title, url))
 
 
 async def _deny_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     await update.callback_query.answer("Not authorized to use this bot.", show_alert=True)
-    if OWNER_USER_ID and OWNER_USER_ID != user.id:
-        await context.bot.send_message(
-            chat_id=OWNER_USER_ID,
-            text=f"Unauthorized access attempt from user id {user.id} ({user.full_name}).",
-        )
+    await _notify_owner(context, user)
 
 
 async def _play_youtube_choice(callback, query):
     await callback.edit_message_text(f"Searching YouTube for: {query}...")
-    try:
-        title, url = await asyncio.to_thread(player.play_search, query)
-    except Exception as exc:
-        logger.exception("Failed to search/cast %r", query)
-        await callback.edit_message_text(f"Couldn't play that: {exc}")
-        return
-    await callback.edit_message_text(_playing_text(title, url))
+    await _play_youtube(callback.edit_message_text, query)
 
 
 async def _play_album_choice(callback, album):
@@ -218,7 +209,7 @@ async def _play_album_choice(callback, album):
     try:
         selected = await asyncio.to_thread(navidrome.album_entries, album["id"])
         title, _ = await asyncio.to_thread(
-            player.play_entries, selected["entries"], "navidrome", selected["name"]
+            player.play_entries, selected["entries"], selected["name"]
         )
     except Exception as exc:
         logger.exception("Failed to play album %r", album.get("name"))
@@ -232,7 +223,7 @@ async def _play_song_choice(callback, song):
     try:
         entry = await asyncio.to_thread(navidrome.song_entry, song["id"])
         title, url = await asyncio.to_thread(
-            player.play_entries, [entry], "navidrome", song.get("title") or "track"
+            player.play_entries, [entry], song.get("title") or "track"
         )
     except Exception as exc:
         logger.exception("Failed to play track %r", song.get("title"))
@@ -247,12 +238,13 @@ async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     callback = update.callback_query
-    await callback.answer()
     token = (callback.data or "").partition(CALLBACK_PREFIX)[2]
     choice = _choices.pop(token, None)
     if choice is None:
-        await callback.edit_message_text("That selection expired. Send /play again.")
+        # A double tap lands here too; editing would overwrite "Now playing".
+        await callback.answer("That selection expired. Send /play again.", show_alert=True)
         return
+    await callback.answer()
 
     if choice["kind"] == "youtube":
         await _play_youtube_choice(callback, choice["query"])

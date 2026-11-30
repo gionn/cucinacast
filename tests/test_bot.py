@@ -362,7 +362,7 @@ def test_on_choice_plays_the_selected_album(monkeypatch):
 
     _run(bot._on_choice(update, context))
 
-    play_mock.assert_called_once_with(entries, "navidrome", "Discovery")
+    play_mock.assert_called_once_with(entries, "Discovery")
     last_edit = update.callback_query.edit_message_text.await_args_list[-1]
     assert "Now playing album" in last_edit.args[0]
 
@@ -378,7 +378,7 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
 
     _run(bot._on_choice(update, context))
 
-    play_mock.assert_called_once_with([entry], "navidrome", "One More Time")
+    play_mock.assert_called_once_with([entry], "One More Time")
     last_edit = update.callback_query.edit_message_text.await_args_list[-1]
     assert "Now playing: One More Time" in last_edit.args[0]
 
@@ -405,8 +405,9 @@ def test_on_choice_reports_an_expired_selection(monkeypatch):
 
     _run(bot._on_choice(update, context))
 
-    update.callback_query.edit_message_text.assert_awaited_once_with(
-        "That selection expired. Send /play again."
+    update.callback_query.edit_message_text.assert_not_awaited()
+    update.callback_query.answer.assert_awaited_once_with(
+        "That selection expired. Send /play again.", show_alert=True
     )
     play_mock.assert_not_called()
 
