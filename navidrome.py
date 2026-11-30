@@ -91,13 +91,13 @@ def _fetch(method, params):
     url = _api_url(method, params)
     try:
         with urllib.request.urlopen(url, timeout=_timeout()) as response:  # noqa: S310
-            return response.read()
+            return response.read(), response.headers.get_content_type()
     except Exception as exc:
         raise NavidromeUnavailable(f"Navidrome {method} request failed: {exc}") from exc
 
 
 def _request(method, params):
-    raw = _fetch(method, params)
+    raw, _ = _fetch(method, params)
     try:
         payload = json.loads(raw.decode("utf-8"))
         if not isinstance(payload, dict):
@@ -129,20 +129,25 @@ def _as_list(value):
     return value if isinstance(value, list) else [value]
 
 
+def _text(value):
+    # Chat labels need strings; a server may send a title like 1999 as a number.
+    return "" if value is None else str(value)
+
+
 def _album(item):
     return {
         "id": item["id"],
-        "name": item.get("name") or item.get("title") or "",
-        "artist": item.get("artist") or "",
+        "name": _text(item.get("name") or item.get("title")),
+        "artist": _text(item.get("artist")),
     }
 
 
 def _song(item):
     return {
         "id": item["id"],
-        "title": item.get("title") or "",
-        "artist": item.get("artist") or "",
-        "album": item.get("album") or "",
+        "title": _text(item.get("title")),
+        "artist": _text(item.get("artist")),
+        "album": _text(item.get("album")),
         "album_id": item.get("albumId") or "",
     }
 
@@ -193,8 +198,8 @@ def _content_type(song):
 
 def _entry(song, album):
     album_id = song.get("albumId") or album.get("id")
-    title = song.get("title") or "Unknown"
-    artist = song.get("artist") or album.get("artist") or ""
+    title = _text(song.get("title") or "Unknown")
+    artist = _text(song.get("artist") or album.get("artist"))
     return {
         "id": song["id"],
         "title": _display_title(title, artist),
@@ -208,7 +213,7 @@ def _entry(song, album):
             "metadataType": 3,
             "title": title,
             "artist": artist,
-            "albumName": album.get("name") or song.get("album") or "",
+            "albumName": _text(album.get("name") or song.get("album")),
         },
     }
 
@@ -222,8 +227,8 @@ def album_entries(album_id):
             raise NavidromeUnavailable("The album has no songs")
         return {
             "id": album.get("id") or album_id,
-            "name": album.get("name") or "",
-            "artist": album.get("artist") or "",
+            "name": _text(album.get("name")),
+            "artist": _text(album.get("artist")),
             "entries": [_entry(song, album) for song in songs],
         }
 
@@ -243,7 +248,11 @@ def stream_url(song_id):
 
 def cover_art(album_id, size=600):
     """Download an album cover, for chat clients that can't reach the server."""
-    return _fetch("getCoverArt", {"id": album_id, "size": size})
+    data, content_type = _fetch("getCoverArt", {"id": album_id, "size": size})
+    if not content_type.startswith("image/"):
+        # Subsonic reports errors as a JSON body with HTTP 200.
+        raise NavidromeUnavailable(f"Navidrome returned {content_type} instead of a cover")
+    return data
 
 
 def cover_url(album_id, size=300):

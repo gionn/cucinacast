@@ -1,3 +1,4 @@
+import email.message
 import hashlib
 import json
 import urllib.parse
@@ -24,6 +25,9 @@ def _query(url):
 class _Response:
     def __init__(self, payload):
         self._payload = payload
+        self.headers = email.message.Message()
+        is_image = isinstance(payload, bytes)
+        self.headers["Content-Type"] = "image/jpeg" if is_image else "application/json"
 
     def read(self):
         if isinstance(self._payload, bytes):
@@ -443,3 +447,40 @@ def test_entries_carry_their_album_id(configured, monkeypatch):
     )
 
     assert navidrome.song_entry("s1").get("album_id") == "a9"
+
+
+def test_cover_art_rejects_an_api_error_sent_as_json(configured, monkeypatch):
+    error = {"subsonic-response": {"status": "failed", "error": {"code": 70, "message": "nope"}}}
+    monkeypatch.setattr(navidrome.urllib.request, "urlopen", Mock(return_value=_Response(error)))
+
+    with pytest.raises(navidrome.NavidromeUnavailable):
+        navidrome.cover_art("missing")
+
+
+def test_search_turns_numeric_names_into_text(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {
+            "searchResult3": {
+                "album": [{"id": "a1", "name": 1999, "artist": 42}],
+                "song": [{"id": "s1", "title": 2112, "album": 1984, "albumId": "a2"}],
+            }
+        },
+    )
+
+    result = navidrome.search("query")
+
+    assert result["albums"][0] == {"id": "a1", "name": "1999", "artist": "42"}
+    assert result["albums"][1]["name"] == "1984"
+    assert result["songs"][0]["title"] == "2112"
+
+
+def test_album_entries_turn_a_numeric_album_name_into_text(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {"album": {"id": "a1", "name": 1999, "song": [{"id": "s1"}]}},
+    )
+
+    assert navidrome.album_entries("a1")["name"] == "1999"
