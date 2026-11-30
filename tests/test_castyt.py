@@ -1088,6 +1088,7 @@ _NAVIDROME_ENTRY = {
         "artist": "Daft Punk",
         "albumName": "Discovery",
     },
+    "album_id": "a1",
 }
 
 
@@ -1182,7 +1183,7 @@ def test_now_playing_hides_navidrome_stream_urls():
     player = _navidrome_player()
     player._device = device
 
-    assert player.now_playing() == ("One More Time", None, "PLAYING")
+    assert player.now_playing() == ("One More Time", None, "PLAYING", "a1")
 
 
 def test_now_playing_keeps_youtube_urls():
@@ -1190,7 +1191,7 @@ def test_now_playing_keeps_youtube_urls():
     player.queue = [{"id": "a", "title": "A", "url": "https://youtube/watch"}]
     player.index = 0
 
-    assert player.now_playing() == ("A", "https://youtube/watch", None)
+    assert player.now_playing() == ("A", "https://youtube/watch", None, None)
 
 
 def test_play_search_keeps_the_query_to_grow_the_queue(monkeypatch):
@@ -1255,3 +1256,15 @@ def test_content_id_logs_hide_stream_credentials(caplog):
 
     assert "navidrome/rest/stream.view" in caplog.text
     assert "secrettoken" not in caplog.text
+
+
+def test_skip_reports_the_album_of_the_next_track(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    player.queue = [
+        dict(_NAVIDROME_ENTRY),
+        {**_NAVIDROME_ENTRY, "id": "s2", "title": "Aerodynamic"},
+    ]
+    player.index = 0
+
+    assert player.skip() == ("Aerodynamic", None, "a1")

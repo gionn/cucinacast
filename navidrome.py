@@ -193,6 +193,7 @@ def _entry(song, album):
         "url": stream_url(song["id"]),
         "content_type": _content_type(song),
         "thumb": cover_url(album_id) if album_id else None,
+        "album_id": album_id or None,
         # Music-track metadata gives senders like Android's media controls
         # separate title, artist and album fields.
         "cast_metadata": {

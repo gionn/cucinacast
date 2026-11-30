@@ -463,7 +463,7 @@ def test_on_choice_denies_a_disallowed_user(monkeypatch):
 
 def test_nowplaying_omits_a_hidden_url(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "now_playing", lambda: ("Track", None, "PLAYING"))
+    monkeypatch.setattr(bot.player, "now_playing", lambda: ("Track", None, "PLAYING", None))
     update = _update()
     context = _context()
 
@@ -474,10 +474,39 @@ def test_nowplaying_omits_a_hidden_url(monkeypatch):
 
 def test_skip_omits_a_hidden_url(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "skip", lambda: ("Track", None))
+    monkeypatch.setattr(bot.player, "skip", lambda: ("Track", None, None))
     update = _update()
     context = _context()
 
     _run(bot.skip(update, context))
 
     update.message.reply_text.assert_awaited_once_with("Now playing: Track")
+
+
+def test_nowplaying_sends_the_album_cover(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(bot.player, "now_playing", lambda: ("Track", None, "PLAYING", "a1"))
+    cover = Mock(return_value=b"jpeg")
+    monkeypatch.setattr(bot.navidrome, "cover_art", cover)
+    update = _update()
+    update.message.reply_photo = AsyncMock()
+
+    _run(bot.nowplaying(update, _context()))
+
+    cover.assert_called_once_with("a1")
+    update.message.reply_photo.assert_awaited_once_with(
+        photo=b"jpeg", caption="Now playing (PLAYING): Track"
+    )
+    update.message.reply_text.assert_not_awaited()
+
+
+def test_skip_sends_the_album_cover(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(bot.player, "skip", lambda: ("Track", None, "a1"))
+    monkeypatch.setattr(bot.navidrome, "cover_art", lambda album_id: b"jpeg")
+    update = _update()
+    update.message.reply_photo = AsyncMock()
+
+    _run(bot.skip(update, _context()))
+
+    update.message.reply_photo.assert_awaited_once_with(photo=b"jpeg", caption="Now playing: Track")

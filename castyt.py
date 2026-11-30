@@ -520,7 +520,7 @@ class Player:
                     logger.exception("Failed to stop playback at the end of the queue")
         if not played:
             raise RuntimeError("No more tracks to play.")
-        return played["title"], _public_url(played)
+        return played["title"], _public_url(played), played.get("album_id")
 
     def now_playing(self):
         with self._lock:
@@ -534,7 +534,7 @@ class Player:
                 state = device.controller.info.get("player_state")
             except Exception:
                 logger.exception("Failed to read player state")
-        return entry["title"], _public_url(entry), state
+        return entry["title"], _public_url(entry), state, entry.get("album_id")
 
     def stop(self):
         self._stop_polling()

@@ -441,3 +441,13 @@ def test_cover_art_wraps_failures(configured, monkeypatch):
 
     with pytest.raises(navidrome.NavidromeUnavailable):
         navidrome.cover_art("a1")
+
+
+def test_entries_carry_their_album_id(configured, monkeypatch):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {"song": {"id": "s1", "title": "Song", "albumId": "a9"}},
+    )
+
+    assert navidrome.song_entry("s1").get("album_id") == "a9"

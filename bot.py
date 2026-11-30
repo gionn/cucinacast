@@ -204,13 +204,27 @@ async def _play_youtube_choice(callback, query):
     await _play_youtube(callback.edit_message_text, query)
 
 
-async def _say_with_cover(callback, text, album_id):
-    """Send the reply as the album cover; Telegram can't fetch it from the LAN."""
+async def _cover(album_id):
+    """The album cover as bytes: Telegram can't fetch it from the LAN itself."""
+    if not album_id:
+        return None
     try:
-        cover = await asyncio.to_thread(navidrome.cover_art, album_id) if album_id else None
+        return await asyncio.to_thread(navidrome.cover_art, album_id)
     except navidrome.NavidromeUnavailable as exc:
         logger.warning("No cover art for album %r: %s", album_id, exc)
-        cover = None
+        return None
+
+
+async def _reply_with_cover(message, text, album_id):
+    cover = await _cover(album_id)
+    if cover:
+        await message.reply_photo(photo=cover, caption=text)
+    else:
+        await message.reply_text(text)
+
+
+async def _say_with_cover(callback, text, album_id):
+    cover = await _cover(album_id)
     if not cover:
         await callback.edit_message_text(text)
         return
@@ -366,8 +380,8 @@ async def nowplaying(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text("Nothing is playing.")
         return
 
-    title, url, state = result
-    await update.message.reply_text(_playing_text(title, url, state))
+    title, url, state, album_id = result
+    await _reply_with_cover(update.message, _playing_text(title, url, state), album_id)
 
 
 async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -380,7 +394,7 @@ async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _awaiting_announce_text.discard(user_id)
 
     try:
-        title, url = await asyncio.to_thread(player.skip)
+        title, url, album_id = await asyncio.to_thread(player.skip)
     except RuntimeError as exc:
         logger.info("Skip failed: %s", exc)
         await update.message.reply_text(f"Couldn't skip: {exc}")
@@ -390,7 +404,7 @@ async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(f"Couldn't skip: {exc}")
         return
 
-    await update.message.reply_text(_playing_text(title, url))
+    await _reply_with_cover(update.message, _playing_text(title, url), album_id)
 
 
 conflict_detected = False
