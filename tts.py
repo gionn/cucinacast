@@ -7,11 +7,17 @@ from pathlib import Path
 from gtts import gTTS
 
 DEFAULT_PATH = Path(tempfile.gettempdir()) / "cucinacast_announce.mp3"
+SILENCE_PATH = Path(__file__).resolve().parent / "assets" / "silence.mp3"
 
 
-def synthesize(text, lang="en", path=DEFAULT_PATH):
+def synthesize(text, lang="en", path=None):
     """Synthesize text to speech and save it as an MP3 at path, returning path."""
+    path = path or DEFAULT_PATH
     gTTS(text=text, lang=lang).save(str(path))
+    # The Nest Mini fails to decode a clip under a second (error 102). MP3 frames
+    # concatenate, and the asset matches gTTS's 24 kHz mono 64 kbps output.
+    with open(path, "ab") as out:
+        out.write(SILENCE_PATH.read_bytes())
     return path
 
 
