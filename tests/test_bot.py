@@ -6,6 +6,7 @@ import pytest
 from telegram.error import Conflict
 
 import bot
+from castyt import Track
 
 
 @pytest.fixture(autouse=True)
@@ -259,7 +260,7 @@ def test_do_play_skips_navidrome_when_not_configured(monkeypatch):
     monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
     search = Mock()
     monkeypatch.setattr(bot.navidrome, "search", search)
-    play_mock = Mock(return_value=("Track", "https://youtube/watch"))
+    play_mock = Mock(return_value=Track("Track", "https://youtube/watch", None))
     monkeypatch.setattr(bot.player, "play_search", play_mock)
     update = _update()
     context = _context()
@@ -311,7 +312,7 @@ def test_do_play_falls_back_silently_when_navidrome_has_no_match(monkeypatch):
         "search",
         lambda query, **kwargs: _navidrome_result(),
     )
-    play_mock = Mock(return_value=("Track", "https://youtube/watch"))
+    play_mock = Mock(return_value=Track("Track", "https://youtube/watch", None))
     monkeypatch.setattr(bot.player, "play_search", play_mock)
     update = _update()
     context = _context()
@@ -329,7 +330,7 @@ def test_do_play_falls_back_when_navidrome_is_unavailable(monkeypatch):
         raise bot.navidrome.NavidromeUnavailable("down")
 
     monkeypatch.setattr(bot.navidrome, "search", raise_unavailable)
-    play_mock = Mock(return_value=("Track", "https://youtube/watch"))
+    play_mock = Mock(return_value=Track("Track", "https://youtube/watch", None))
     monkeypatch.setattr(bot.player, "play_search", play_mock)
     update = _update()
     context = _context()
@@ -360,7 +361,7 @@ def test_on_choice_plays_the_selected_album(monkeypatch):
     monkeypatch.setattr(bot.navidrome, "album_entries", lambda album_id: album)
     cover = Mock(return_value=b"jpeg")
     monkeypatch.setattr(bot.navidrome, "cover_art", cover)
-    play_mock = Mock(return_value=("One More Time", None))
+    play_mock = Mock(return_value=Track("One More Time", None, "a1"))
     monkeypatch.setattr(bot.player, "play_entries", play_mock)
 
     _run(bot._on_choice(update, context))
@@ -388,7 +389,9 @@ def test_on_choice_falls_back_to_text_without_a_cover(monkeypatch):
         raise bot.navidrome.NavidromeUnavailable("no cover")
 
     monkeypatch.setattr(bot.navidrome, "cover_art", no_cover)
-    monkeypatch.setattr(bot.player, "play_entries", Mock(return_value=("One More Time", None)))
+    monkeypatch.setattr(
+        bot.player, "play_entries", Mock(return_value=Track("One More Time", None, "a1"))
+    )
 
     _run(bot._on_choice(update, _context()))
 
@@ -405,7 +408,7 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
     monkeypatch.setattr(bot.navidrome, "song_entry", lambda song_id: entry)
     cover = Mock(return_value=b"jpeg")
     monkeypatch.setattr(bot.navidrome, "cover_art", cover)
-    play_mock = Mock(return_value=("One More Time", None))
+    play_mock = Mock(return_value=Track("One More Time", None, "a1"))
     monkeypatch.setattr(bot.player, "play_entries", play_mock)
 
     _run(bot._on_choice(update, context))
@@ -421,7 +424,7 @@ def test_on_choice_searches_youtube(monkeypatch):
     token = bot._remember_choice({"kind": "youtube", "query": "daft punk"})
     update = _callback_update(data=f"choice:{token}")
     context = _context()
-    play_mock = Mock(return_value=("Track", "https://youtube/watch"))
+    play_mock = Mock(return_value=Track("Track", "https://youtube/watch", None))
     monkeypatch.setattr(bot.player, "play_search", play_mock)
 
     _run(bot._on_choice(update, context))
@@ -463,7 +466,7 @@ def test_on_choice_denies_a_disallowed_user(monkeypatch):
 
 def test_nowplaying_omits_a_hidden_url(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "now_playing", lambda: ("Track", None, "PLAYING", None))
+    monkeypatch.setattr(bot.player, "now_playing", lambda: (Track("Track", None, None), "PLAYING"))
     update = _update()
     context = _context()
 
@@ -474,7 +477,7 @@ def test_nowplaying_omits_a_hidden_url(monkeypatch):
 
 def test_skip_omits_a_hidden_url(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "skip", lambda: ("Track", None, None))
+    monkeypatch.setattr(bot.player, "skip", lambda: Track("Track", None, None))
     update = _update()
     context = _context()
 
@@ -485,7 +488,7 @@ def test_skip_omits_a_hidden_url(monkeypatch):
 
 def test_nowplaying_sends_the_album_cover(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "now_playing", lambda: ("Track", None, "PLAYING", "a1"))
+    monkeypatch.setattr(bot.player, "now_playing", lambda: (Track("Track", None, "a1"), "PLAYING"))
     cover = Mock(return_value=b"jpeg")
     monkeypatch.setattr(bot.navidrome, "cover_art", cover)
     update = _update()
@@ -502,7 +505,7 @@ def test_nowplaying_sends_the_album_cover(monkeypatch):
 
 def test_skip_sends_the_album_cover(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
-    monkeypatch.setattr(bot.player, "skip", lambda: ("Track", None, "a1"))
+    monkeypatch.setattr(bot.player, "skip", lambda: Track("Track", None, "a1"))
     monkeypatch.setattr(bot.navidrome, "cover_art", lambda album_id: b"jpeg")
     update = _update()
     update.message.reply_photo = AsyncMock()

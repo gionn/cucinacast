@@ -26,6 +26,8 @@ class _Response:
         self._payload = payload
 
     def read(self):
+        if isinstance(self._payload, bytes):
+            return self._payload
         return json.dumps(self._payload).encode()
 
     def __enter__(self):
@@ -414,19 +416,9 @@ def test_album_entries_carry_music_track_metadata_for_the_cast_receiver(configur
 def test_cover_art_downloads_the_album_image(configured, monkeypatch):
     opened = []
 
-    class _Image:
-        def read(self):
-            return b"\xff\xd8jpeg"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc_info):
-            return False
-
     def fake_urlopen(url, timeout):
         opened.append(url)
-        return _Image()
+        return _Response(b"\xff\xd8jpeg")
 
     monkeypatch.setattr(navidrome.urllib.request, "urlopen", fake_urlopen)
 

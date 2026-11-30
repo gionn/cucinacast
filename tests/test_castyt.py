@@ -1106,11 +1106,11 @@ def test_play_entries_plays_a_direct_url_without_yt_dlp(monkeypatch):
     entries = [dict(_NAVIDROME_ENTRY)]
     player = castyt.Player()
     try:
-        title, url = player.play_entries(entries, "Discovery")
+        track = player.play_entries(entries, "Discovery")
     finally:
         player._stop_polling()
 
-    assert (title, url) == ("One More Time", None)
+    assert track == castyt.Track("One More Time", None, "a1")
     assert player.query is None
     assert player.queue == entries
     assert player.index == 0
@@ -1183,7 +1183,7 @@ def test_now_playing_hides_navidrome_stream_urls():
     player = _navidrome_player()
     player._device = device
 
-    assert player.now_playing() == ("One More Time", None, "PLAYING", "a1")
+    assert player.now_playing() == (("One More Time", None, "a1"), "PLAYING")
 
 
 def test_now_playing_keeps_youtube_urls():
@@ -1191,7 +1191,7 @@ def test_now_playing_keeps_youtube_urls():
     player.queue = [{"id": "a", "title": "A", "url": "https://youtube/watch"}]
     player.index = 0
 
-    assert player.now_playing() == ("A", "https://youtube/watch", None, None)
+    assert player.now_playing() == (("A", "https://youtube/watch", None), None)
 
 
 def test_play_search_keeps_the_query_to_grow_the_queue(monkeypatch):

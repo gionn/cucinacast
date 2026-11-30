@@ -85,13 +85,21 @@ def _api_url(method, params):
     return f"{url.rstrip('/')}/rest/{method}.view?{urllib.parse.urlencode(query)}"
 
 
-def _request(method, params):
+def _fetch(method, params):
     if not enabled():
         raise NavidromeUnavailable("Navidrome is not configured")
     url = _api_url(method, params)
     try:
         with urllib.request.urlopen(url, timeout=_timeout()) as response:  # noqa: S310
-            payload = json.loads(response.read().decode("utf-8"))
+            return response.read()
+    except Exception as exc:
+        raise NavidromeUnavailable(f"Navidrome {method} request failed: {exc}") from exc
+
+
+def _request(method, params):
+    raw = _fetch(method, params)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("unexpected response")
     except Exception as exc:
@@ -170,9 +178,7 @@ def search(query, album_limit=ALBUM_LIMIT, song_limit=SONG_LIMIT):
         return {"albums": _with_song_albums(albums, songs, album_limit), "songs": songs}
 
 
-def _track_title(song, album):
-    title = song.get("title") or "Unknown"
-    artist = song.get("artist") or album.get("artist")
+def _display_title(title, artist):
     if not artist or artist == title:
         return title
     return f"{title} — {artist}"
@@ -187,9 +193,11 @@ def _content_type(song):
 
 def _entry(song, album):
     album_id = song.get("albumId") or album.get("id")
+    title = song.get("title") or "Unknown"
+    artist = song.get("artist") or album.get("artist") or ""
     return {
         "id": song["id"],
-        "title": _track_title(song, album),
+        "title": _display_title(title, artist),
         "url": stream_url(song["id"]),
         "content_type": _content_type(song),
         "thumb": cover_url(album_id) if album_id else None,
@@ -198,8 +206,8 @@ def _entry(song, album):
         # separate title, artist and album fields.
         "cast_metadata": {
             "metadataType": 3,
-            "title": song.get("title") or "Unknown",
-            "artist": song.get("artist") or album.get("artist") or "",
+            "title": title,
+            "artist": artist,
             "albumName": album.get("name") or song.get("album") or "",
         },
     }
@@ -235,11 +243,7 @@ def stream_url(song_id):
 
 def cover_art(album_id, size=600):
     """Download an album cover, for chat clients that can't reach the server."""
-    try:
-        with urllib.request.urlopen(cover_url(album_id, size), timeout=_timeout()) as response:  # noqa: S310
-            return response.read()
-    except Exception as exc:
-        raise NavidromeUnavailable(f"Navidrome getCoverArt request failed: {exc}") from exc
+    return _fetch("getCoverArt", {"id": album_id, "size": size})
 
 
 def cover_url(album_id, size=300):

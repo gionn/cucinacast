@@ -64,12 +64,15 @@ def _get_device():
 
 
 # The fields `Player` reads from a status, copied out of pychromecast's mutable one.
+Track = namedtuple("Track", "title url album_id")
+
 _MediaStatus = namedtuple("_MediaStatus", "player_state idle_reason content_id")
 
 
-def _public_url(entry):
-    """Hide Navidrome stream URLs from chat: they carry an auth token."""
-    return None if entry.get("content_type") else entry["url"]
+def _track(entry):
+    # Navidrome stream URLs carry an auth token, so they stay out of chat.
+    url = None if entry.get("content_type") else entry["url"]
+    return Track(entry["title"], url, entry.get("album_id"))
 
 
 def _loggable(content_id):
@@ -396,30 +399,28 @@ class Player:
         if entry.get("content_type"):
             # A Navidrome stream is already a plain audio URL; resolving it
             # through yt-dlp would fail.
-            # Copied because pychromecast appends the thumb to it.
-            metadata = dict(entry.get("cast_metadata") or {})
-            url, title = entry["url"], metadata.get("title") or entry.get("title")
-            content_type, thumb, stream_type = entry["content_type"], entry.get("thumb"), "BUFFERED"
-            extra = {"media_info": {"metadata": metadata}} if metadata else {}
+            url = entry["url"]
+            media = {
+                "title": entry["title"],
+                "content_type": entry["content_type"],
+                "thumb": entry.get("thumb"),
+                "stream_type": "BUFFERED",
+            }
+            if "cast_metadata" in entry:
+                # Copied because pychromecast appends the thumb to it.
+                metadata = dict(entry["cast_metadata"])
+                media.update(title=metadata["title"], media_info={"metadata": metadata})
         else:
             stream = StreamInfo(entry["url"], cast_info=device._cast.cast_info)
-            url, title, content_type = (
-                stream.video_url,
-                stream.video_title,
-                stream.guessed_content_type,
-            )
-            thumb, stream_type = stream.video_thumbnail, stream.stream_type
-            extra = {}
+            url = stream.video_url
+            media = {
+                "title": stream.video_title,
+                "content_type": stream.guessed_content_type,
+                "thumb": stream.video_thumbnail,
+                "stream_type": stream.stream_type,
+            }
         device.controller.prep_app()
-        device.controller.play_media_url(
-            url,
-            title=title,
-            content_type=content_type,
-            thumb=thumb,
-            stream_type=stream_type,
-            current_time=current_time,
-            **extra,
-        )
+        device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)
 
@@ -435,7 +436,7 @@ class Player:
             if self.index >= len(self.queue):
                 self._grow_queue_locked()
                 if self.index >= len(self.queue):
-                    if self.query is None:
+                    if not self.query:
                         self._clear_queue_locked()
                     return None
             entry = self.queue[self.index]
@@ -483,8 +484,6 @@ class Player:
 
     def play_entries(self, entries, label):
         """Play an already-resolved, finite queue, such as a Navidrome album."""
-        if not entries:
-            raise RuntimeError(f"No tracks to play for {label!r}")
         played = self._start_queue(entries, None)
         if not played:
             raise RuntimeError(f"No playable tracks for {label!r}")
@@ -501,7 +500,7 @@ class Player:
         if not played:
             return None
         self._start_polling()
-        return played["title"], _public_url(played)
+        return _track(played)
 
     def skip(self):
         with self._lock:
@@ -517,7 +516,7 @@ class Player:
                     logger.exception("Failed to stop playback at the end of the queue")
         if not played:
             raise RuntimeError("No more tracks to play.")
-        return played["title"], _public_url(played), played.get("album_id")
+        return _track(played)
 
     def now_playing(self):
         with self._lock:
@@ -531,7 +530,7 @@ class Player:
                 state = device.controller.info.get("player_state")
             except Exception:
                 logger.exception("Failed to read player state")
-        return entry["title"], _public_url(entry), state, entry.get("album_id")
+        return _track(entry), state
 
     def stop(self):
         self._stop_polling()

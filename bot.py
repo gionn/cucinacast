@@ -132,11 +132,11 @@ def _song_label(song):
     return _label(song.get("title") or "Unknown track", song.get("artist"))
 
 
-def _playing_text(title, url, state=None):
+def _playing_text(track, state=None):
     suffix = f" ({state})" if state else ""
-    text = f"Now playing{suffix}: {title}"
-    if url:
-        text += f"\n{url}"
+    text = f"Now playing{suffix}: {track.title}"
+    if track.url:
+        text += f"\n{track.url}"
     return text
 
 
@@ -185,12 +185,12 @@ async def _do_play(update: Update, context: ContextTypes.DEFAULT_TYPE, query: st
 
 async def _play_youtube(say, query):
     try:
-        title, url = await asyncio.to_thread(player.play_search, query)
+        track = await asyncio.to_thread(player.play_search, query)
     except Exception as exc:
         logger.exception("Failed to search/cast %r", query)
         await say(f"Couldn't play that: {exc}")
         return
-    await say(_playing_text(title, url))
+    await say(_playing_text(track))
 
 
 async def _deny_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -204,27 +204,27 @@ async def _play_youtube_choice(callback, query):
     await _play_youtube(callback.edit_message_text, query)
 
 
-async def _cover(album_id):
+async def _cover(track):
     """The album cover as bytes: Telegram can't fetch it from the LAN itself."""
-    if not album_id:
+    if not track.album_id:
         return None
     try:
-        return await asyncio.to_thread(navidrome.cover_art, album_id)
+        return await asyncio.to_thread(navidrome.cover_art, track.album_id)
     except navidrome.NavidromeUnavailable as exc:
-        logger.warning("No cover art for album %r: %s", album_id, exc)
+        logger.warning("No cover art for album %r: %s", track.album_id, exc)
         return None
 
 
-async def _reply_with_cover(message, text, album_id):
-    cover = await _cover(album_id)
+async def _reply_with_cover(message, text, track):
+    cover = await _cover(track)
     if cover:
         await message.reply_photo(photo=cover, caption=text)
     else:
         await message.reply_text(text)
 
 
-async def _say_with_cover(callback, text, album_id):
-    cover = await _cover(album_id)
+async def _say_with_cover(callback, text, track):
+    cover = await _cover(track)
     if not cover:
         await callback.edit_message_text(text)
         return
@@ -236,15 +236,13 @@ async def _play_album_choice(callback, album):
     await callback.edit_message_text(f"Loading album: {_album_label(album)}...")
     try:
         selected = await asyncio.to_thread(navidrome.album_entries, album["id"])
-        title, _ = await asyncio.to_thread(
-            player.play_entries, selected["entries"], selected["name"]
-        )
+        track = await asyncio.to_thread(player.play_entries, selected["entries"], selected["name"])
     except Exception as exc:
         logger.exception("Failed to play album %r", album.get("name"))
         await callback.edit_message_text(f"Couldn't play that album: {exc}")
         return
     await _say_with_cover(
-        callback, f"Now playing album: {_album_label(selected)}\n{title}", selected["id"]
+        callback, f"Now playing album: {_album_label(selected)}\n{track.title}", track
     )
 
 
@@ -252,14 +250,12 @@ async def _play_song_choice(callback, song):
     await callback.edit_message_text(f"Loading: {_song_label(song)}...")
     try:
         entry = await asyncio.to_thread(navidrome.song_entry, song["id"])
-        title, url = await asyncio.to_thread(
-            player.play_entries, [entry], song.get("title") or "track"
-        )
+        track = await asyncio.to_thread(player.play_entries, [entry], song.get("title") or "track")
     except Exception as exc:
         logger.exception("Failed to play track %r", song.get("title"))
         await callback.edit_message_text(f"Couldn't play that: {exc}")
         return
-    await _say_with_cover(callback, _playing_text(title, url), song.get("album_id"))
+    await _say_with_cover(callback, _playing_text(track), track)
 
 
 async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -380,8 +376,8 @@ async def nowplaying(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text("Nothing is playing.")
         return
 
-    title, url, state, album_id = result
-    await _reply_with_cover(update.message, _playing_text(title, url, state), album_id)
+    track, state = result
+    await _reply_with_cover(update.message, _playing_text(track, state), track)
 
 
 async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -394,7 +390,7 @@ async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     _awaiting_announce_text.discard(user_id)
 
     try:
-        title, url, album_id = await asyncio.to_thread(player.skip)
+        track = await asyncio.to_thread(player.skip)
     except RuntimeError as exc:
         logger.info("Skip failed: %s", exc)
         await update.message.reply_text(f"Couldn't skip: {exc}")
@@ -404,7 +400,7 @@ async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(f"Couldn't skip: {exc}")
         return
 
-    await _reply_with_cover(update.message, _playing_text(title, url), album_id)
+    await _reply_with_cover(update.message, _playing_text(track), track)
 
 
 conflict_detected = False

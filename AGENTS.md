@@ -76,7 +76,11 @@ service first when you also trigger `/announce`, since both write
     starts one for a Navidrome album or track, and it is cleared when its last
     track ends. Only queries are recorded in `plays`.
   - Entries carrying `content_type` are played as-is (a Navidrome stream URL)
-    rather than through `StreamInfo`, since yt-dlp cannot resolve them.
+    rather than through `StreamInfo`, since yt-dlp cannot resolve them. Their
+    `cast_metadata` goes to the receiver as music-track metadata.
+  - Play methods, `skip` and `now_playing` return a `Track(title, url, album_id)`.
+    `url` is `None` for Navidrome, whose stream URLs carry an auth token;
+    `album_id` lets the bot upload the cover, which Telegram can't fetch.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
