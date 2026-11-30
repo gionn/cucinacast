@@ -64,7 +64,20 @@ def _get_device():
 
 
 # The fields `Player` reads from a status, copied out of pychromecast's mutable one.
+Track = namedtuple("Track", "title url album_id")
+
 _MediaStatus = namedtuple("_MediaStatus", "player_state idle_reason content_id")
+
+
+def _track(entry):
+    # Navidrome stream URLs carry an auth token, so they stay out of chat.
+    url = None if entry.get("content_type") else entry["url"]
+    return Track(entry["title"], url, entry.get("album_id"))
+
+
+def _loggable(content_id):
+    """Drop the query string: Navidrome stream URLs carry auth parameters."""
+    return content_id.partition("?")[0] if isinstance(content_id, str) else content_id
 
 
 def _snapshot_status(status):
@@ -199,14 +212,17 @@ class Player:
                 logger.exception("Error disconnecting stale Chromecast device")
             self._device = None
 
-    def _cleanup_external_stop(self):
-        """Reset the player's playback state because the device stopped
-        externally (reboot, crash, network dropout)."""
-        logger.info("Device stopped externally; clearing playback state")
+    def _clear_queue_locked(self):
         self.query = None
         self.queue = []
         self.index = -1
         self._clear_announcing()
+
+    def _cleanup_external_stop(self):
+        """Reset the player's playback state because the device stopped
+        externally (reboot, crash, network dropout)."""
+        logger.info("Device stopped externally; clearing playback state")
+        self._clear_queue_locked()
 
     def _poll_heartbeat(self):
         """Clear the playback state when the speaker has stopped on its own.
@@ -314,7 +330,7 @@ class Player:
                 logger.info(
                     "Idle (%s) while announcing, content %r",
                     status.idle_reason,
-                    status.content_id,
+                    _loggable(status.content_id),
                 )
             return
         with self._lock:
@@ -325,13 +341,13 @@ class Player:
                     # Neither may resume the queue.
                     logger.info(
                         "Ignoring finished content %r while announcing %r",
-                        finished_content_id,
-                        self._announcing_content_id,
+                        _loggable(finished_content_id),
+                        _loggable(self._announcing_content_id),
                     )
                     return
                 self._end_announcement_locked()
                 return
-            if self.query is None or not self.queue:
+            if not self.queue:
                 # new_media_status sees every session on the device, not just
                 # ours, so a FINISHED can belong to media the user started.
                 logger.info("No active playback queue; ignoring finished media")
@@ -340,7 +356,8 @@ class Player:
                 # The finished media isn't the one we loaded, so it isn't ours to
                 # advance.
                 logger.info(
-                    "Finished content %r is not the track we are playing", finished_content_id
+                    "Finished content %r is not the track we are playing",
+                    _loggable(finished_content_id),
                 )
                 return
             try:
@@ -379,18 +396,33 @@ class Player:
         # A failed attempt must not leave the previous track's id looking like ours.
         self._current_content_id = None
         device = self._ensure_device()
-        stream = StreamInfo(entry["url"], cast_info=device._cast.cast_info)
+        if entry.get("content_type"):
+            # A Navidrome stream is already a plain audio URL; resolving it
+            # through yt-dlp would fail.
+            url = entry["url"]
+            media = {
+                "title": entry["title"],
+                "content_type": entry["content_type"],
+                "thumb": entry.get("thumb"),
+                "stream_type": "BUFFERED",
+            }
+            if "cast_metadata" in entry:
+                # Copied because pychromecast appends the thumb to it.
+                metadata = dict(entry["cast_metadata"])
+                media.update(title=metadata["title"], media_info={"metadata": metadata})
+        else:
+            stream = StreamInfo(entry["url"], cast_info=device._cast.cast_info)
+            url = stream.video_url
+            media = {
+                "title": stream.video_title,
+                "content_type": stream.guessed_content_type,
+                "thumb": stream.video_thumbnail,
+                "stream_type": stream.stream_type,
+            }
         device.controller.prep_app()
-        device.controller.play_media_url(
-            stream.video_url,
-            title=stream.video_title,
-            content_type=stream.guessed_content_type,
-            thumb=stream.video_thumbnail,
-            stream_type=stream.stream_type,
-            current_time=current_time,
-        )
+        device.controller.play_media_url(url, current_time=current_time, **media)
+        self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)
-        self._current_content_id = stream.video_url
 
     def _play_next_locked(self):
         self.index += 1
@@ -404,11 +436,14 @@ class Player:
             if self.index >= len(self.queue):
                 self._grow_queue_locked()
                 if self.index >= len(self.queue):
+                    if not self.query:
+                        self._clear_queue_locked()
                     return None
             entry = self.queue[self.index]
             try:
                 self._play_current_locked()
-                storage.record_play(self.query, entry["id"])
+                if self.query:
+                    storage.record_play(self.query, entry["id"])
                 logger.info("Playing %r", entry.get("title"))
                 return entry
             except DeviceUnavailable:
@@ -427,8 +462,7 @@ class Player:
 
     def _grow_queue_locked(self):
         if not self.query:
-            # Without a query this would become a literal "ytsearchN:None" search.
-            logger.warning("Not growing queue: no active query")
+            # Only a YouTube search can grow; an album queue ends with its last track.
             return
         seen_ids = {e["id"] for e in self.queue}
         exclude_ids = seen_ids | storage.recent_ids(self.query)
@@ -443,16 +477,30 @@ class Player:
         entries = search_youtube(
             query, count=SEARCH_POOL_SIZE, exclude_ids=storage.recent_ids(query)
         )
-        with self._lock:
-            self.query = query
-            self.queue = entries
-            self.index = 0
-            self._clear_announcing()  # a fresh /play supersedes any in-flight announcement
-            played = self._try_play_locked()
+        played = self._start_queue(entries, query)
         if not played:
             raise RuntimeError(f"No playable YouTube results for {query!r}")
+        return played
+
+    def play_entries(self, entries, label):
+        """Play an already-resolved, finite queue, such as a Navidrome album."""
+        played = self._start_queue(entries, None)
+        if not played:
+            raise RuntimeError(f"No playable tracks for {label!r}")
+        return played
+
+    def _start_queue(self, entries, query):
+        """Replace the queue; a None query marks it finite (no YouTube growth)."""
+        with self._lock:
+            self.query = query
+            self.queue = list(entries)
+            self.index = 0
+            self._clear_announcing()  # a fresh play supersedes any in-flight announcement
+            played = self._try_play_locked()
+        if not played:
+            return None
         self._start_polling()
-        return played["title"], played["url"]
+        return _track(played)
 
     def skip(self):
         with self._lock:
@@ -461,9 +509,14 @@ class Player:
             self._clear_announcing()
             self.index += 1
             played = self._try_play_locked()
+            if not played and self._device is not None:
+                try:
+                    self._device.stop()
+                except Exception:
+                    logger.exception("Failed to stop playback at the end of the queue")
         if not played:
             raise RuntimeError("No more tracks to play.")
-        return played["title"], played["url"]
+        return _track(played)
 
     def now_playing(self):
         with self._lock:
@@ -477,15 +530,12 @@ class Player:
                 state = device.controller.info.get("player_state")
             except Exception:
                 logger.exception("Failed to read player state")
-        return entry["title"], entry["url"], state
+        return _track(entry), state
 
     def stop(self):
         self._stop_polling()
         with self._lock:
-            self.query = None
-            self.queue = []
-            self.index = -1
-            self._clear_announcing()
+            self._clear_queue_locked()
             try:
                 self._ensure_device().stop()
             except DeviceUnavailable:

@@ -1,6 +1,6 @@
 # CucinaCast
 
-Telegram bot that searches YouTube and casts the result to a Nest Mini
+Telegram bot that plays music from Navidrome or YouTube on a Nest Mini
 (Chromecast) on the LAN. It also speaks gTTS announcements on demand and, when
 an ONVIF camera is configured, plays a sound effect on classified motion.
 
@@ -37,8 +37,9 @@ requiring a configured default device.
 
 ## Tests
 
-`tests/` has mocked unit tests covering `castyt`, `storage`, `bot`, `motion`,
-`announce`, `tts`, `phrases` and `sounds`; no hardware or network is involved.
+`tests/` has mocked unit tests covering `castyt`, `storage`, `bot`, `navidrome`,
+`motion`, `announce`, `tts`, `phrases` and `sounds`; no hardware or network is
+involved.
 `tests/conftest.py` repoints `storage.DB_PATH` at a per-test temp directory and
 sets fake Telegram env vars, so tests never touch the real `cucinacast.db`. Its
 session fixtures also make any non-loopback socket call raise and replace
@@ -71,13 +72,23 @@ service first when you also trigger `/announce`, since both write
     which `announce.py` gives a fresh token per call so a replaced announcement
     cannot be mistaken for the current one. Media the user started on the speaker
     is never taken over, and `_grow_queue_locked` re-searches the current query
-    (refusing to run without one) when the queue empties.
+    when the queue empties. A queue without a query is finite: `play_entries`
+    starts one for a Navidrome album or track, and it is cleared when its last
+    track ends. Only queries are recorded in `plays`.
+  - Entries carrying `content_type` are played as-is (a Navidrome stream URL)
+    rather than through `StreamInfo`, since yt-dlp cannot resolve them. Their
+    `cast_metadata` goes to the receiver as music-track metadata.
+  - Play methods, `skip` and `now_playing` return a `Track(title, url, album_id)`.
+    `url` is `None` for Navidrome, whose stream URLs carry an auth token;
+    `album_id` lets the bot upload the cover, which Telegram can't fetch.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
     passed back as `current_time`. The resume re-resolves the stream, so the
-    content id changes. If the resume fails, it falls back to `_try_play_locked`
-    instead of stopping.
+    content id changes. Navidrome's transcoded MP3 streams accept range requests,
+    so they resume the same way. If the resume fails, it falls back to
+    `_try_play_locked` instead of stopping. Content ids are logged without their
+    query string, which carries the Navidrome auth token.
   - A heartbeat thread started by `play_search` samples the device every
     `HEARTBEAT_INTERVAL_SECONDS` to catch a reboot or network dropout, which
     produce no status event; when the device has stopped on its own it clears
@@ -98,9 +109,22 @@ service first when you also trigger `/announce`, since both write
     its socket client: catt stops the discovery browser's shared one, and without
     the replacement pychromecast's reconnect thread spins on
     `AssertionError: Zeroconf instance loop must be running`.
+- `navidrome.py` — optional Subsonic-API backend, no Telegram/casting dependency.
+  - Disabled unless `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` are
+    all set. Uses token auth (a fresh salt per URL) and a short timeout, so a
+    stopped server costs at most `NAVIDROME_TIMEOUT` before the YouTube fallback.
+  - `search` queries `/rest/search3` for albums and songs, then adds the parent
+    albums of song matches, deduped by album id. `album_entries` and `song_entry`
+    return queue entries with the stream URL, content type and cover art, which the
+    Nest Mini fetches directly. All failures become `NavidromeUnavailable`.
 - `bot.py` — Telegram wiring only. Handler bodies call into `player`,
   `synthesize_and_serve` and `serve_sound` through `asyncio.to_thread`, because
   catt/zeroconf discovery blocks and would stall the event loop.
+  - `_do_play` asks Navidrome first when it is enabled. A match sends an inline
+    keyboard (albums, then songs, then `Search YouTube`) and casts nothing until a
+    button is pressed; no match or a `NavidromeUnavailable` goes straight to
+    YouTube. Callback tokens are short random keys into `_choices`, since album
+    ids and queries do not fit Telegram's 64-byte callback data.
   - Bare `/play` and `/announce` fall back to a two-step prompt: the user id goes
     into `_awaiting_play_text`/`_awaiting_announce_text`, and `_route_text` (the
     catch-all text handler) consumes the next message before defaulting to `/play`.

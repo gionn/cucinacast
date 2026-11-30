@@ -1074,3 +1074,197 @@ def test_resume_after_announcement_when_device_reports_idle():
 
     player._play_current_locked.assert_called_once_with(current_time=12.3)
     assert player._announcing_content_id is None
+
+
+_NAVIDROME_ENTRY = {
+    "id": "s1",
+    "title": "One More Time",
+    "url": "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt",
+    "content_type": "audio/mpeg",
+    "thumb": "http://navidrome/rest/getCoverArt.view?id=a1",
+    "cast_metadata": {
+        "metadataType": 3,
+        "title": "One More Time",
+        "artist": "Daft Punk",
+        "albumName": "Discovery",
+    },
+    "album_id": "a1",
+}
+
+
+def _navidrome_player(index=0):
+    player = castyt.Player()
+    player.queue = [dict(_NAVIDROME_ENTRY)]
+    player.index = index
+    return player
+
+
+def test_play_entries_plays_a_direct_url_without_yt_dlp(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    monkeypatch.setattr(castyt, "StreamInfo", Mock(side_effect=AssertionError("used yt-dlp")))
+    entries = [dict(_NAVIDROME_ENTRY)]
+    player = castyt.Player()
+    try:
+        track = player.play_entries(entries, "Discovery")
+    finally:
+        player._stop_polling()
+
+    assert track == castyt.Track("One More Time", None, "a1")
+    assert player.query is None
+    assert player.queue == entries
+    assert player.index == 0
+    assert player._current_content_id == entries[0]["url"]
+    device.controller.play_media_url.assert_called_once_with(
+        entries[0]["url"],
+        title="One More Time",
+        content_type="audio/mpeg",
+        thumb=entries[0]["thumb"],
+        stream_type="BUFFERED",
+        current_time=None,
+        media_info={"metadata": _NAVIDROME_ENTRY["cast_metadata"]},
+    )
+    sent = device.controller.play_media_url.call_args.kwargs["media_info"]["metadata"]
+    assert sent is not entries[0]["cast_metadata"]
+
+
+def test_play_entries_rejects_an_empty_queue():
+    player = castyt.Player()
+
+    with pytest.raises(RuntimeError):
+        player.play_entries([], "Empty album")
+
+
+def test_play_entries_raises_when_nothing_plays(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", Mock(side_effect=castyt.DeviceUnavailable("nope")))
+    player = castyt.Player()
+
+    with pytest.raises(castyt.DeviceUnavailable):
+        player.play_entries([dict(_NAVIDROME_ENTRY)], "Discovery")
+
+
+def test_try_play_locked_clears_the_queue_at_the_end_of_a_navidrome_album():
+    player = _navidrome_player(index=1)
+
+    assert player._try_play_locked() is None
+
+    assert player.queue == []
+    assert player.index == -1
+
+
+def test_finished_navidrome_track_at_the_end_clears_the_queue():
+    player = _navidrome_player()
+    player._current_content_id = _NAVIDROME_ENTRY["url"]
+
+    player.new_media_status(
+        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+    )
+
+    assert player.queue == []
+    assert player.index == -1
+
+
+def test_skip_past_the_end_stops_the_device_and_clears_state():
+    device = _FakeDevice()
+    player = _navidrome_player()
+    player._device = device
+
+    with pytest.raises(RuntimeError, match="No more tracks"):
+        player.skip()
+
+    device.stop.assert_called_once()
+    assert player.queue == []
+    assert player.index == -1
+
+
+def test_now_playing_hides_navidrome_stream_urls():
+    device = _FakeDevice()
+    device.controller.info = {"player_state": "PLAYING"}
+    player = _navidrome_player()
+    player._device = device
+
+    assert player.now_playing() == (("One More Time", None, "a1"), "PLAYING")
+
+
+def test_now_playing_keeps_youtube_urls():
+    player = castyt.Player()
+    player.queue = [{"id": "a", "title": "A", "url": "https://youtube/watch"}]
+    player.index = 0
+
+    assert player.now_playing() == (("A", "https://youtube/watch", None), None)
+
+
+def test_play_search_keeps_the_query_to_grow_the_queue(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    monkeypatch.setattr(castyt, "StreamInfo", _FakeStreamInfo)
+    monkeypatch.setattr(
+        castyt,
+        "search_youtube",
+        lambda query, count=0, exclude_ids=frozenset(): [{"id": "a", "title": "A", "url": "u"}],
+    )
+    player = castyt.Player()
+    try:
+        player.play_search("daft punk")
+        assert player.query == "daft punk"
+    finally:
+        player._stop_polling()
+
+
+def test_resume_seeks_into_a_navidrome_track_after_announcement(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = _navidrome_player()
+    player._announcing_content_id = "http://host/announce.mp3?t=first"
+    player._interrupted_at_seconds = 120.0
+
+    player.new_media_status(
+        _media_status(
+            content_id="http://host/announce.mp3?t=first", state="IDLE", idle_reason="FINISHED"
+        )
+    )
+
+    assert device.controller.play_media_url.call_args.kwargs["current_time"] == 120.0
+
+
+def test_navidrome_plays_are_not_recorded_in_youtube_history(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    try:
+        player.play_entries([dict(_NAVIDROME_ENTRY)], "Discovery")
+    finally:
+        player._stop_polling()
+
+    assert storage.recent_ids("Discovery") == set()
+    assert storage.recent_ids(None) == set()
+
+
+def test_content_id_logs_hide_stream_credentials(caplog):
+    player = _navidrome_player()
+    player._current_content_id = "http://navidrome/rest/stream.view?id=s0&t=othertoken"
+    caplog.set_level(logging.INFO, logger="castyt")
+
+    player.new_media_status(
+        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+    )
+    player._announcing_content_id = "http://host/announce.mp3?t=first"
+    player.new_media_status(
+        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+    )
+    player.new_media_status(
+        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="CANCELLED")
+    )
+
+    assert "navidrome/rest/stream.view" in caplog.text
+    assert "secrettoken" not in caplog.text
+
+
+def test_skip_reports_the_album_of_the_next_track(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    player.queue = [
+        dict(_NAVIDROME_ENTRY),
+        {**_NAVIDROME_ENTRY, "id": "s2", "title": "Aerodynamic"},
+    ]
+    player.index = 0
+
+    assert player.skip() == ("Aerodynamic", None, "a1")
