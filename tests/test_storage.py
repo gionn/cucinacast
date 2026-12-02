@@ -134,6 +134,54 @@ def test_store_pool_replaces_previous_entries():
     assert [e["id"] for e in cached] == ["b"]
 
 
+def test_saved_queue_round_trips():
+    entries = [{"id": "a", "title": "A", "url": "u"}, {"id": "b", "title": "B", "url": "v"}]
+
+    storage.save_queue("daft punk", entries, 1, "http://stream/b")
+
+    assert storage.load_queue() == {
+        "query": "daft punk",
+        "entries": entries,
+        "index": 1,
+        "content_hash": storage.content_hash("http://stream/b"),
+    }
+
+
+def test_saving_the_queue_again_replaces_it():
+    storage.save_queue("first", [{"id": "a"}], 0, "x")
+    storage.save_queue(None, [{"id": "b"}], 0, "y")
+
+    saved = storage.load_queue()
+    assert saved["query"] is None
+    assert saved["entries"] == [{"id": "b"}]
+
+
+def test_cleared_queue_loads_as_nothing():
+    storage.save_queue("q", [{"id": "a"}], 0, "x")
+
+    storage.clear_queue()
+
+    assert storage.load_queue() is None
+
+
+def test_init_db_replaces_a_queue_table_that_stored_raw_content_ids():
+    with storage._connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS queue_state")
+        conn.execute(
+            "CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "query TEXT, entries TEXT, idx INTEGER, content_id TEXT, saved_at REAL)"
+        )
+        conn.execute(
+            "INSERT INTO queue_state VALUES (1, NULL, '[]', 0, 'http://nav/a?t=secrettoken', 0)"
+        )
+
+    storage.init_db()
+
+    assert storage.load_queue() is None
+    storage.save_queue(None, [{"id": "a"}], 0, "http://nav/a")
+    assert storage.load_queue()["entries"] == [{"id": "a"}]
+
+
 def test_recent_searches_empty_without_plays():
     assert storage.recent_searches() == []
 

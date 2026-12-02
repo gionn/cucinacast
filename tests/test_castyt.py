@@ -1,13 +1,23 @@
 import logging
+import sqlite3
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import pytest
 from catt.error import CastError
 
 import castyt
+import navidrome
 import storage
+
+_REAL_STREAM_URL = navidrome.stream_url
+
+
+@pytest.fixture(autouse=True)
+def _fake_navidrome_urls(monkeypatch):
+    monkeypatch.setattr(navidrome, "stream_url", lambda song_id, fmt=None: f"http://nav/{song_id}")
+    monkeypatch.setattr(navidrome, "cover_url", lambda album_id: f"http://nav/art/{album_id}")
 
 
 def _fake_entries():
@@ -368,6 +378,7 @@ def test_new_media_status_resets_device_on_cast_error_resuming():
     player._announcing_content_id = "http://host/announce.mp3"
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._interrupted_at_seconds = 0.0
     player._play_current_locked = Mock(side_effect=CastError("fail"))
     player._reset_cast_device_locked = Mock()
     player._try_play_locked = Mock()
@@ -388,6 +399,7 @@ def test_new_media_status_falls_back_without_reset_on_generic_error_resuming():
     player._announcing_content_id = "http://host/announce.mp3"
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._interrupted_at_seconds = 0.0
     player._play_current_locked = Mock(side_effect=RuntimeError("boom"))
     player._reset_cast_device_locked = Mock()
     player._try_play_locked = Mock()
@@ -454,6 +466,7 @@ def test_announce_logs_the_track_it_interrupts(monkeypatch, caplog):
     player = castyt.Player()
     player.queue = [{"id": "a", "title": "Da Funk", "url": "u"}]
     player.index = 0
+    player._current_content_id = "u"
 
     with caplog.at_level(logging.INFO, logger="castyt"):
         player.announce("http://host/announce.mp3?t=first")
@@ -549,6 +562,7 @@ def test_announce_captures_interrupted_position_and_plays_url(monkeypatch):
     monkeypatch.setattr(castyt.time, "monotonic", lambda: 105.0)
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._current_content_id = "u"
     player._track_started_at = 100.0
 
     player.announce("http://host/audio.mp3")
@@ -1076,12 +1090,11 @@ def test_resume_after_announcement_when_device_reports_idle():
     assert player._announcing_content_id is None
 
 
+_NAVIDROME_STREAM = "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt"
 _NAVIDROME_ENTRY = {
     "id": "s1",
     "title": "One More Time",
-    "url": "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt",
     "content_type": "audio/mpeg",
-    "thumb": "http://navidrome/rest/getCoverArt.view?id=a1",
     "cast_metadata": {
         "metadataType": 3,
         "title": "One More Time",
@@ -1114,12 +1127,12 @@ def test_play_entries_plays_a_direct_url_without_yt_dlp(monkeypatch):
     assert player.query is None
     assert player.queue == entries
     assert player.index == 0
-    assert player._current_content_id == entries[0]["url"]
+    assert player._current_content_id == "http://nav/s1"
     device.controller.play_media_url.assert_called_once_with(
-        entries[0]["url"],
+        "http://nav/s1",
         title="One More Time",
         content_type="audio/mpeg",
-        thumb=entries[0]["thumb"],
+        thumb="http://nav/art/a1",
         stream_type="BUFFERED",
         current_time=None,
         media_info={"metadata": _NAVIDROME_ENTRY["cast_metadata"]},
@@ -1154,10 +1167,10 @@ def test_try_play_locked_clears_the_queue_at_the_end_of_a_navidrome_album():
 
 def test_finished_navidrome_track_at_the_end_clears_the_queue():
     player = _navidrome_player()
-    player._current_content_id = _NAVIDROME_ENTRY["url"]
+    player._current_content_id = _NAVIDROME_STREAM
 
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
 
     assert player.queue == []
@@ -1244,14 +1257,14 @@ def test_content_id_logs_hide_stream_credentials(caplog):
     caplog.set_level(logging.INFO, logger="castyt")
 
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
     player._announcing_content_id = "http://host/announce.mp3?t=first"
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="CANCELLED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="CANCELLED")
     )
 
     assert "navidrome/rest/stream.view" in caplog.text
@@ -1268,6 +1281,94 @@ def test_skip_reports_the_album_of_the_next_track(monkeypatch):
     player.index = 0
 
     assert player.skip() == ("Aerodynamic", None, "a1")
+
+
+def _nav_entry(id):
+    return {"id": id, "title": id.upper(), "content_type": "audio/mpeg"}
+
+
+def _device_reporting(**info):
+    device = _FakeDevice()
+    device.controller.info = info
+    return device
+
+
+def _restored_player(monkeypatch, saved_content_id="http://nav/a", **info):
+    """A player with a saved two-track queue to restore, the speaker reporting `info`."""
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, saved_content_id)
+    device = _device_reporting(**info)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+    return player, device, start_polling
+
+
+def test_playing_saves_the_queue_and_stop_clears_it(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    entries = [_nav_entry("a"), _nav_entry("b")]
+
+    player.play_entries(entries, "album")
+    player.skip()
+
+    assert storage.load_queue() == {
+        "query": None,
+        "entries": entries,
+        "index": 1,
+        "content_hash": storage.content_hash("http://nav/b"),
+    }
+
+    player.stop()
+
+    assert storage.load_queue() is None
+
+
+def test_restore_without_a_saved_queue_does_not_connect(monkeypatch):
+    get_device = Mock()
+    monkeypatch.setattr(castyt, "_get_device", get_device)
+
+    castyt.Player().restore()
+
+    get_device.assert_not_called()
+
+
+def test_restore_reattaches_to_the_track_still_playing(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="PLAYING", content_id="http://nav/a", current_time=30
+    )
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    device.controller.play_media_url.assert_not_called()
+    player.new_media_status(_media_status("http://nav/a", state="IDLE", idle_reason="FINISHED"))
+    assert device.controller.play_media_url.call_args.args[0] == "http://nav/b"
+
+
+def test_restore_keeps_the_queue_quiet_when_the_speaker_is_idle(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
+
+    player.restore()
+
+    device.controller.play_media_url.assert_not_called()
+    player.skip()
+    assert device.controller.play_media_url.call_args.args[0] == "http://nav/b"
+
+
+def test_restore_keeps_the_queue_when_the_speaker_is_unreachable(monkeypatch):
+    storage.save_queue("daft punk", [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    monkeypatch.setattr(castyt, "_get_device", Mock(side_effect=castyt.DeviceUnavailable("nope")))
+    player = castyt.Player()
+
+    player.restore()
+
+    assert player.query == "daft punk"
+    assert [entry["id"] for entry in player.queue] == ["a", "b"]
+    assert player.index == 0
 
 
 def _player_at_volume(monkeypatch, level):
@@ -1306,3 +1407,177 @@ def test_set_volume_clamps_out_of_range_levels(monkeypatch):
 
     assert player.set_volume(150) == 100
     device.volume.assert_called_once_with(1.0)
+
+
+def test_restore_waits_for_the_first_media_status(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _FakeDevice()
+    type(device.controller).info = PropertyMock(
+        side_effect=[
+            {"player_state": "UNKNOWN", "content_id": None},
+            {"player_state": "PLAYING", "content_id": "http://nav/a", "current_time": 30},
+        ]
+    )
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_POLL_SECONDS", 0)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    assert player._current_content_id == "http://nav/a"
+
+
+def test_restore_stops_waiting_for_a_status_that_never_comes(monkeypatch):
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_POLL_SECONDS", 0.01)
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="UNKNOWN", content_id=None
+    )
+
+    player.restore()
+
+    start_polling.assert_not_called()
+    assert [entry["id"] for entry in player.queue] == ["a", "b"]
+
+
+def _broken_db(monkeypatch, name):
+    monkeypatch.setattr(
+        storage, name, Mock(side_effect=sqlite3.OperationalError("database is locked"))
+    )
+
+
+def test_stop_reaches_the_speaker_when_the_database_fails(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    _broken_db(monkeypatch, "clear_queue")
+    player = castyt.Player()
+    player.queue = [_nav_entry("a")]
+    player.index = 0
+
+    player.stop()
+
+    device.stop.assert_called_once()
+    assert player.queue == []
+
+
+def test_a_database_failure_does_not_skip_a_playing_track(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    _broken_db(monkeypatch, "save_queue")
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+
+    track = player.play_entries([_nav_entry("a"), _nav_entry("b")], "album")
+
+    assert track.title == "A"
+    assert player.index == 0
+    device.controller.play_media_url.assert_called_once()
+
+
+def test_next_on_a_quietly_restored_queue_starts_the_heartbeat(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
+    player.restore()
+
+    player.skip()
+
+    start_polling.assert_called_once()
+
+
+def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
+    player.restore()
+    announcement = "http://host/announce.mp3?t=1"
+
+    player.announce(announcement)
+    player.new_media_status(_media_status(announcement, state="IDLE", idle_reason="FINISHED"))
+
+    played = [call.args[0] for call in device.controller.play_media_url.call_args_list]
+    assert played == [announcement]
+
+
+def test_the_saved_queue_holds_no_stream_credentials(monkeypatch):
+    monkeypatch.setattr(
+        navidrome, "stream_url", lambda song_id, fmt=None: f"http://nav/{song_id}?t=secret"
+    )
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+
+    player.play_entries([_nav_entry("a"), _nav_entry("b")], "album")
+
+    with storage._connect() as conn:
+        row = conn.execute("SELECT * FROM queue_state").fetchone()
+    assert row is not None
+    assert "secret" not in repr(row)
+
+
+def test_restore_reattaches_to_a_stream_url_with_credentials(monkeypatch):
+    playing = "http://nav/a?t=secret"
+    player, _, start_polling = _restored_player(
+        monkeypatch, saved_content_id=playing, player_state="PLAYING", content_id=playing
+    )
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    assert player._current_content_id == playing
+
+
+def test_a_finished_status_without_content_id_does_not_start_a_restored_queue(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
+    player.restore()
+
+    player.new_media_status(_media_status(None, state="IDLE", idle_reason="FINISHED"))
+
+    device.controller.play_media_url.assert_not_called()
+
+
+class _ClearingLock:
+    """Empties the queue right after release, like a /stop racing restore()."""
+
+    def __init__(self, player):
+        self._player = player
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+        self._player.queue = []
+
+
+def test_restore_survives_the_queue_being_cleared_once_reattached(monkeypatch):
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="PLAYING", content_id="http://nav/a", current_time=5
+    )
+    player._lock = _ClearingLock(player)
+
+    player.restore()
+
+
+def test_a_queued_song_streams_in_the_format_it_was_queued_with(monkeypatch):
+    monkeypatch.setenv("NAVIDROME_URL", "http://navidrome")
+    monkeypatch.setenv("NAVIDROME_USER", "me")
+    monkeypatch.setenv("NAVIDROME_PASSWORD", "pw")
+    monkeypatch.setenv("NAVIDROME_FORMAT", "mp3")
+    monkeypatch.setattr(navidrome, "stream_url", _REAL_STREAM_URL)
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    queued_as_raw = {**_nav_entry("a"), "content_type": "audio/flac", "format": "raw"}
+
+    player.play_entries([queued_as_raw], "album")
+
+    url = device.controller.play_media_url.call_args.args[0]
+    assert "format=raw" in url

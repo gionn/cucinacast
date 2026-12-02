@@ -614,10 +614,11 @@ async def _on_motion(category: str) -> None:
 
 
 _motion_task = None
+_restore_task = None
 
 
 async def post_init(app: Application) -> None:
-    global _motion_task
+    global _motion_task, _restore_task
     await app.bot.set_my_commands(
         [
             BotCommand("play", "Play from Navidrome or YouTube"),
@@ -629,6 +630,8 @@ async def post_init(app: Application) -> None:
             BotCommand("menu", "Show the button menu"),
         ]
     )
+    # Device discovery can take a while; don't hold up polling for it.
+    _restore_task = asyncio.create_task(asyncio.to_thread(player.restore))
     if motion.motion_detection_enabled():
         # post_init runs before Application.start(), so app.create_task() would
         # warn and not track this task for stop() to await; track it ourselves.
@@ -639,6 +642,9 @@ async def post_init(app: Application) -> None:
 
 
 async def post_stop(app: Application) -> None:
+    if _restore_task is not None:
+        # Cancelling can't stop the to_thread worker, so wait for it.
+        await _restore_task
     if _motion_task is not None:
         _motion_task.cancel()
         try:

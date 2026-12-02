@@ -196,9 +196,9 @@ def test_album_entries_build_direct_stream_entries(configured, monkeypatch):
     first = album["entries"][0]
     assert first["id"] == "s1"
     assert first["title"] == "First — Artist"
-    assert first["url"].startswith("http://192.168.1.10:4533/rest/stream.view?")
     assert first["content_type"] == "audio/mpeg"
-    assert "/rest/getCoverArt.view?" in first["thumb"]
+    assert first["album_id"] == "a1"
+    assert "url" not in first and "thumb" not in first
     assert [entry["id"] for entry in album["entries"]] == ["s1", "s2"]
 
 
@@ -232,7 +232,7 @@ def test_song_entry_uses_the_song_suffix_for_raw_streams(configured, monkeypatch
     entry = navidrome.song_entry("s1")
 
     assert entry["content_type"] == "audio/flac"
-    assert _query(entry["url"])["format"] == ["raw"]
+    assert entry.get("format") == "raw"
 
 
 def test_song_entry_raises_when_song_is_missing(configured, monkeypatch):

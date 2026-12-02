@@ -206,8 +206,7 @@ def _display_title(title, artist):
     return f"{title} — {artist}"
 
 
-def _content_type(song):
-    stream_format = _stream_format()
+def _content_type(song, stream_format):
     if stream_format == "raw":
         stream_format = song.get("suffix") or ""
     return _MIME_TYPES.get(stream_format.lower(), "audio/mpeg")
@@ -217,12 +216,15 @@ def _entry(song, album):
     album_id = song.get("albumId") or album.get("id")
     title = _text(song.get("title") or "Unknown")
     artist = _text(song.get("artist") or album.get("artist"))
+    stream_format = _stream_format()
     return {
         "id": song["id"],
         "title": _display_title(title, artist),
-        "url": stream_url(song["id"]),
-        "content_type": _content_type(song),
-        "thumb": cover_url(album_id) if album_id else None,
+        # No stream or cover URL: they carry an auth token, so castyt builds
+        # them at play time and the queue can be saved as it is.
+        "content_type": _content_type(song, stream_format),
+        # Kept so the stream URL still matches content_type if NAVIDROME_FORMAT changes.
+        "format": stream_format,
         "album_id": album_id or None,
         # Music-track metadata gives senders like Android's media controls
         # separate title, artist and album fields.
@@ -274,8 +276,8 @@ def song_queue(song_id, album_id):
     return [song_entry(song_id)]
 
 
-def stream_url(song_id):
-    return _api_url("stream", {"id": song_id, "format": _stream_format()})
+def stream_url(song_id, stream_format=None):
+    return _api_url("stream", {"id": song_id, "format": stream_format or _stream_format()})
 
 
 def cover_art(album_id, size=600):

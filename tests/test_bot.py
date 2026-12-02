@@ -595,6 +595,21 @@ def test_shows_the_menu_keyboard(monkeypatch, handler):
     ]
 
 
+def test_post_init_restores_the_saved_queue(monkeypatch):
+    monkeypatch.setattr(bot.motion, "motion_detection_enabled", lambda: False)
+    restore = Mock()
+    monkeypatch.setattr(bot.player, "restore", restore)
+    app = SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock()))
+
+    async def run():
+        await bot.post_init(app)
+        await bot._restore_task
+
+    _run(run())
+
+    restore.assert_called_once_with()
+
+
 def _bare_play():
     update = _update(user_id=1)
     _run(bot.play(update, _context()))
@@ -833,3 +848,20 @@ def test_volume_button_denies_a_disallowed_user(monkeypatch):
 
     change.assert_not_called()
     update.callback_query.answer.assert_awaited_once()
+
+
+def test_post_stop_waits_for_the_restore_task(monkeypatch):
+    monkeypatch.setattr(bot, "_motion_task", None)
+    finished = []
+
+    async def slow_restore():
+        await asyncio.sleep(0.01)
+        finished.append(True)
+
+    async def run():
+        monkeypatch.setattr(bot, "_restore_task", asyncio.create_task(slow_restore()))
+        await bot.post_stop(SimpleNamespace())
+
+    _run(run())
+
+    assert finished == [True]

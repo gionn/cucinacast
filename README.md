@@ -177,6 +177,13 @@ casting commands show there) but still work when typed.
 Now playing, Next and Stop. A tap does the same as the command; Play and Announce ask
 for the query or text in a second message.
 
+### Restarts
+
+The queue is saved in `cucinacast.db`, so restarting the bot doesn't lose it. If the
+speaker is still playing the saved track when the bot comes back, the queue carries on
+when that track ends. If the speaker has gone quiet, nothing starts by itself: `/next`
+continues the saved queue, and a new `/play` replaces it.
+
 ## Navidrome
 
 Set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` to enable the
