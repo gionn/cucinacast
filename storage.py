@@ -1,4 +1,4 @@
-"""Persistent sqlite storage for play history and search-result caching, no
+"""Persistent sqlite storage for play history, recent searches and search-result caching, no
 Telegram/casting dependency."""
 
 import hashlib
@@ -11,6 +11,7 @@ DB_PATH = Path(__file__).parent / "cucinacast.db"
 
 HISTORY_LIMIT = 20
 CACHE_TTL_SECONDS = 7 * 24 * 3600
+RECENT_SEARCHES_LIMIT = 8
 
 
 def _connect():
@@ -34,6 +35,10 @@ def init_db():
         conn.execute(
             "CREATE TABLE IF NOT EXISTS queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
             "query TEXT, entries TEXT, idx INTEGER, content_hash TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS recent_searches "
+            "(kind TEXT, key TEXT, choice TEXT, played_at REAL, PRIMARY KEY (kind, key))"
         )
         conn.execute("DROP TABLE IF EXISTS devices")  # legacy Bluetooth-presence table
         # No valid row has a NULL query; drop any that remain.
@@ -125,3 +130,28 @@ def load_queue():
 def clear_queue():
     with _connect() as conn:
         conn.execute("DELETE FROM queue_state")
+
+
+def record_search(kind, key, choice):
+    """Remember a search for the bare-/play shortcuts; replaying one moves it to the top."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO recent_searches (kind, key, choice, played_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(kind, key) DO UPDATE SET "
+            "choice = excluded.choice, played_at = excluded.played_at",
+            (kind, key, json.dumps(choice), time.time()),
+        )
+        conn.execute(
+            "DELETE FROM recent_searches WHERE rowid NOT IN ("
+            "SELECT rowid FROM recent_searches ORDER BY played_at DESC, rowid DESC LIMIT ?"
+            ")",
+            (RECENT_SEARCHES_LIMIT,),
+        )
+
+
+def recent_searches():
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT choice FROM recent_searches ORDER BY played_at DESC, rowid DESC"
+        ).fetchall()
+    return [json.loads(row[0]) for row in rows]

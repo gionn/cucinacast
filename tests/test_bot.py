@@ -7,6 +7,7 @@ from telegram import ReplyKeyboardMarkup
 from telegram.error import BadRequest, Conflict
 
 import bot
+import storage
 from castyt import DeviceUnavailable, Track
 
 
@@ -607,6 +608,134 @@ def test_post_init_restores_the_saved_queue(monkeypatch):
     _run(run())
 
     restore.assert_called_once_with()
+
+
+def _bare_play():
+    update = _update(user_id=1)
+    _run(bot.play(update, _context()))
+    return update
+
+
+def _recent_markup(update):
+    return update.message.reply_text.await_args.kwargs["reply_markup"]
+
+
+def _tap_first_recent(update):
+    button = _recent_markup(update).inline_keyboard[0][0]
+    _run(bot._on_choice(_callback_update(data=button.callback_data), _context()))
+
+
+def _play_choice(choice):
+    token = bot._remember_choice(choice)
+    _run(bot._on_choice(_callback_update(data=f"choice:{token}"), _context()))
+
+
+def _stub_navidrome_playback(monkeypatch):
+    entries = [{"id": "s1", "title": "One More Time"}]
+    album_entries = Mock(return_value={**_album(), "entries": entries})
+    song_queue = Mock(return_value=entries)
+    monkeypatch.setattr(bot.navidrome, "album_entries", album_entries)
+    monkeypatch.setattr(bot.navidrome, "song_queue", song_queue)
+    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
+    play_entries = Mock(return_value=Track("One More Time", None, "a1"))
+    monkeypatch.setattr(bot.player, "play_entries", play_entries)
+    return album_entries, song_queue, play_entries
+
+
+def _stub_youtube_playback(monkeypatch):
+    monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
+    play_search = Mock(return_value=Track("Track", "https://y/w", None))
+    monkeypatch.setattr(bot.player, "play_search", play_search)
+    return play_search
+
+
+def test_bare_play_without_history_just_asks():
+    update = _bare_play()
+
+    update.message.reply_text.assert_awaited_once_with("What do you want to play?")
+    assert 1 in bot._awaiting_play_text
+
+
+def test_bare_play_falls_back_to_the_plain_prompt_when_history_fails(monkeypatch):
+    monkeypatch.setattr(bot.storage, "recent_searches", Mock(side_effect=OSError("locked")))
+
+    update = _bare_play()
+
+    update.message.reply_text.assert_awaited_once_with("What do you want to play?")
+    assert 1 in bot._awaiting_play_text
+
+
+def test_bare_play_offers_recent_searches_newest_first():
+    storage.record_search("album", "a1", {"kind": "album", "album": _album()})
+    storage.record_search("song", "s1", {"kind": "song", "song": _song()})
+    storage.record_search("youtube", "lofi beats", {"kind": "youtube", "query": "lofi beats"})
+
+    update = _bare_play()
+
+    assert _inline_labels(_recent_markup(update)) == [
+        "▶ lofi beats",
+        "♪ One More Time — Daft Punk",
+        "💿 Discovery — Daft Punk (14 tracks, 2001)",
+    ]
+    assert 1 in bot._awaiting_play_text
+
+
+def test_a_played_album_can_be_replayed_from_bare_play(monkeypatch):
+    album_entries, _, play_entries = _stub_navidrome_playback(monkeypatch)
+    _play_choice({"kind": "album", "album": _album()})
+    album_entries.reset_mock()
+    play_entries.reset_mock()
+
+    update = _bare_play()
+    _tap_first_recent(update)
+
+    assert _inline_labels(_recent_markup(update)) == [bot._album_button_label(_album())]
+    album_entries.assert_called_once_with("a1")
+    play_entries.assert_called_once()
+    assert 1 not in bot._awaiting_play_text
+
+
+def test_a_played_song_can_be_replayed_from_bare_play(monkeypatch):
+    _, song_queue, _ = _stub_navidrome_playback(monkeypatch)
+    _play_choice({"kind": "song", "song": _song()})
+    song_queue.reset_mock()
+
+    update = _bare_play()
+    _tap_first_recent(update)
+
+    assert _inline_labels(_recent_markup(update)) == ["♪ One More Time — Daft Punk"]
+    song_queue.assert_called_once_with("s1", "a1")
+
+
+def test_a_played_youtube_query_can_be_replayed_from_bare_play(monkeypatch):
+    play_search = _stub_youtube_playback(monkeypatch)
+    _run(bot._do_play(_update(text="lofi beats"), _context(), "lofi beats"))
+    play_search.reset_mock()
+
+    update = _bare_play()
+    _tap_first_recent(update)
+
+    assert _inline_labels(_recent_markup(update)) == ["▶ lofi beats"]
+    play_search.assert_called_once_with("lofi beats")
+
+
+def test_a_failed_play_records_nothing(monkeypatch):
+    monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
+    monkeypatch.setattr(bot.player, "play_search", Mock(side_effect=RuntimeError("no results")))
+
+    _run(bot._do_play(_update(text="lofi beats"), _context(), "lofi beats"))
+
+    assert storage.recent_searches() == []
+
+
+def test_a_storage_failure_does_not_break_playback(monkeypatch):
+    _stub_youtube_playback(monkeypatch)
+    monkeypatch.setattr(bot.storage, "record_search", Mock(side_effect=OSError("disk full")))
+    update = _update(text="lofi beats")
+
+    _run(bot._do_play(update, _context(), "lofi beats"))
+
+    assert "Now playing: Track" in update.message.reply_text.await_args.args[0]
 
 
 def _inline_labels(markup):

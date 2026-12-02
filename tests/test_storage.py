@@ -180,3 +180,43 @@ def test_init_db_replaces_a_queue_table_that_stored_raw_content_ids():
     assert storage.load_queue() is None
     storage.save_queue(None, [{"id": "a"}], 0, "http://nav/a")
     assert storage.load_queue()["entries"] == [{"id": "a"}]
+
+
+def test_recent_searches_empty_without_plays():
+    assert storage.recent_searches() == []
+
+
+def test_recent_searches_returns_choices_newest_first():
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1"}})
+    storage.record_search("youtube", "lofi", {"kind": "youtube", "query": "lofi"})
+
+    assert storage.recent_searches() == [
+        {"kind": "youtube", "query": "lofi"},
+        {"kind": "album", "album": {"id": "a1"}},
+    ]
+
+
+def test_record_search_moves_a_replayed_search_to_the_top():
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1", "name": "Old"}})
+    storage.record_search("youtube", "lofi", {"kind": "youtube", "query": "lofi"})
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1", "name": "New"}})
+
+    assert storage.recent_searches() == [
+        {"kind": "album", "album": {"id": "a1", "name": "New"}},
+        {"kind": "youtube", "query": "lofi"},
+    ]
+
+
+def test_record_search_keeps_the_same_key_apart_across_kinds():
+    storage.record_search("album", "x", {"kind": "album"})
+    storage.record_search("song", "x", {"kind": "song"})
+
+    assert storage.recent_searches() == [{"kind": "song"}, {"kind": "album"}]
+
+
+def test_record_search_trims_to_the_limit(monkeypatch):
+    monkeypatch.setattr(storage, "RECENT_SEARCHES_LIMIT", 3)
+    for n in range(5):
+        storage.record_search("youtube", f"q{n}", {"kind": "youtube", "query": f"q{n}"})
+
+    assert [c["query"] for c in storage.recent_searches()] == ["q4", "q3", "q2"]
