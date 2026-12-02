@@ -631,13 +631,14 @@ def test_volume_applies_the_argument(monkeypatch, arg, method, value):
     assert update.message.reply_text.await_args.args[0] == "Volume: 55%"
 
 
-def test_volume_rejects_an_invalid_argument(monkeypatch):
+@pytest.mark.parametrize("args", [["loud"], ["30", "rubbish"]])
+def test_volume_rejects_an_invalid_argument(monkeypatch, args):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
     set_volume = Mock()
     monkeypatch.setattr(bot.player, "set_volume", set_volume)
     update = _update()
 
-    _run(bot.volume(update, _context(args=["loud"])))
+    _run(bot.volume(update, _context(args=args)))
 
     set_volume.assert_not_called()
     assert "Usage" in update.message.reply_text.await_args.args[0]

@@ -459,9 +459,11 @@ def _volume_keyboard():
 
 
 def _volume_action(args):
-    """The player call for /volume's argument, or None when it isn't a number."""
+    """The player call for /volume's argument, or None unless it is one number."""
     if not args:
         return player.volume, ()
+    if len(args) > 1:
+        return None
     arg = args[0]
     try:
         value = int(arg)
