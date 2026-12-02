@@ -217,6 +217,7 @@ class Player:
         self.queue = []
         self.index = -1
         self._clear_announcing()
+        storage.clear_queue()
 
     def _cleanup_external_stop(self):
         """Reset the player's playback state because the device stopped
@@ -423,6 +424,7 @@ class Player:
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)
+        storage.save_queue(self.query, self.queue, self.index, url)
 
     def _play_next_locked(self):
         self.index += 1
@@ -541,6 +543,40 @@ class Player:
             except DeviceUnavailable:
                 # Always clear our own state, even if the speaker can't be reached.
                 logger.warning("Speaker unavailable while stopping; cleared queue state")
+
+    def restore(self):
+        """Pick up the queue saved before a restart: reattach if the speaker is
+        still playing its track, otherwise keep it quiet for skip() to continue."""
+        try:
+            reattached = self._restore_queue()
+        except Exception:
+            logger.exception("Failed to restore the saved queue")
+            return
+        if reattached:
+            logger.info("Reattached to %r after restart", self.queue[self.index].get("title"))
+            self._start_polling()
+
+    def _restore_queue(self):
+        with self._lock:
+            # Loaded under the lock so a /play during discovery isn't overwritten.
+            saved = storage.load_queue()
+            if saved is None:
+                return False
+            self.query = saved["query"]
+            self.queue = saved["entries"]
+            self.index = saved["index"]
+            try:
+                info = self._ensure_device().controller.info
+            except DeviceUnavailable:
+                logger.warning("Speaker unavailable; keeping the saved queue for later")
+                return False
+            playing = info.get("player_state") in ("PLAYING", "BUFFERING", "PAUSED")
+            if not (playing and info.get("content_id") == saved["content_id"]):
+                logger.info("Saved queue restored; the speaker is not playing it")
+                return False
+            self._current_content_id = saved["content_id"]
+            self._track_started_at = time.monotonic() - (info.get("current_time") or 0)
+            return True
 
 
 player = Player()

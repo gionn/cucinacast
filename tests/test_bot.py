@@ -591,3 +591,18 @@ def test_shows_the_menu_keyboard(monkeypatch, handler):
         "⏭ Next",
         "⏹ Stop",
     ]
+
+
+def test_post_init_restores_the_saved_queue(monkeypatch):
+    monkeypatch.setattr(bot.motion, "motion_detection_enabled", lambda: False)
+    restore = Mock()
+    monkeypatch.setattr(bot.player, "restore", restore)
+    app = SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock()))
+
+    async def run():
+        await bot.post_init(app)
+        await bot._restore_task
+
+    _run(run())
+
+    restore.assert_called_once_with()

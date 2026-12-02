@@ -1,6 +1,7 @@
 """Persistent sqlite storage for play history and search-result caching, no
 Telegram/casting dependency."""
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -24,6 +25,10 @@ def init_db():
         conn.execute(
             "CREATE TABLE IF NOT EXISTS search_cache "
             "(query TEXT, video_id TEXT, title TEXT, view_count INTEGER, fetched_at REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "query TEXT, entries TEXT, idx INTEGER, content_id TEXT, saved_at REAL)"
         )
         conn.execute("DROP TABLE IF EXISTS devices")  # legacy Bluetooth-presence table
         # No valid row has a NULL query; drop any that remain.
@@ -78,3 +83,34 @@ def store_pool(query, entries):
             "VALUES (?, ?, ?, ?, ?)",
             [(query, e["id"], e["title"], e.get("view_count"), fetched_at) for e in entries],
         )
+
+
+def save_queue(query, entries, index, content_id):
+    """Keep the player's queue so it survives a restart; one row at most."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO queue_state "
+            "(id, query, entries, idx, content_id, saved_at) VALUES (1, ?, ?, ?, ?, ?)",
+            (query, json.dumps(entries), index, content_id, time.time()),
+        )
+
+
+def load_queue():
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT query, entries, idx, content_id FROM queue_state WHERE id = 1"
+        ).fetchone()
+    if row is None:
+        return None
+    query, entries, index, content_id = row
+    return {
+        "query": query,
+        "entries": json.loads(entries),
+        "index": index,
+        "content_id": content_id,
+    }
+
+
+def clear_queue():
+    with _connect() as conn:
+        conn.execute("DELETE FROM queue_state")

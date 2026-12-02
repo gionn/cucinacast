@@ -1268,3 +1268,85 @@ def test_skip_reports_the_album_of_the_next_track(monkeypatch):
     player.index = 0
 
     assert player.skip() == ("Aerodynamic", None, "a1")
+
+
+def _nav_entry(id):
+    return {"id": id, "title": id.upper(), "url": f"http://nav/{id}", "content_type": "audio/mpeg"}
+
+
+def _device_reporting(**info):
+    device = _FakeDevice()
+    device.controller.info = info
+    return device
+
+
+def test_playing_saves_the_queue_and_stop_clears_it(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    entries = [_nav_entry("a"), _nav_entry("b")]
+
+    player.play_entries(entries, "album")
+    player.skip()
+
+    assert storage.load_queue() == {
+        "query": None,
+        "entries": entries,
+        "index": 1,
+        "content_id": "http://nav/b",
+    }
+
+    player.stop()
+
+    assert storage.load_queue() is None
+
+
+def test_restore_without_a_saved_queue_does_not_connect(monkeypatch):
+    get_device = Mock()
+    monkeypatch.setattr(castyt, "_get_device", get_device)
+
+    castyt.Player().restore()
+
+    get_device.assert_not_called()
+
+
+def test_restore_reattaches_to_the_track_still_playing(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="PLAYING", content_id="http://nav/a", current_time=30)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    device.controller.play_media_url.assert_not_called()
+    player.new_media_status(_media_status("http://nav/a", state="IDLE", idle_reason="FINISHED"))
+    assert device.controller.play_media_url.call_args.args[0] == "http://nav/b"
+
+
+def test_restore_keeps_the_queue_quiet_when_the_speaker_is_idle(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="IDLE", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+
+    player.restore()
+
+    device.controller.play_media_url.assert_not_called()
+    player.skip()
+    assert device.controller.play_media_url.call_args.args[0] == "http://nav/b"
+
+
+def test_restore_keeps_the_queue_when_the_speaker_is_unreachable(monkeypatch):
+    storage.save_queue("daft punk", [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    monkeypatch.setattr(castyt, "_get_device", Mock(side_effect=castyt.DeviceUnavailable("nope")))
+    player = castyt.Player()
+
+    player.restore()
+
+    assert player.query == "daft punk"
+    assert [entry["id"] for entry in player.queue] == ["a", "b"]
+    assert player.index == 0

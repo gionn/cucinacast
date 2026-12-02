@@ -132,3 +132,33 @@ def test_store_pool_replaces_previous_entries():
     storage.store_pool("daft punk", [{"id": "b", "title": "Song B", "view_count": 200}])
     cached = storage.cached_pool("daft punk", min_count=1)
     assert [e["id"] for e in cached] == ["b"]
+
+
+def test_saved_queue_round_trips():
+    entries = [{"id": "a", "title": "A", "url": "u"}, {"id": "b", "title": "B", "url": "v"}]
+
+    storage.save_queue("daft punk", entries, 1, "http://stream/b")
+
+    assert storage.load_queue() == {
+        "query": "daft punk",
+        "entries": entries,
+        "index": 1,
+        "content_id": "http://stream/b",
+    }
+
+
+def test_saving_the_queue_again_replaces_it():
+    storage.save_queue("first", [{"id": "a"}], 0, "x")
+    storage.save_queue(None, [{"id": "b"}], 0, "y")
+
+    saved = storage.load_queue()
+    assert saved["query"] is None
+    assert saved["entries"] == [{"id": "b"}]
+
+
+def test_cleared_queue_loads_as_nothing():
+    storage.save_queue("q", [{"id": "a"}], 0, "x")
+
+    storage.clear_queue()
+
+    assert storage.load_queue() is None

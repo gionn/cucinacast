@@ -81,6 +81,11 @@ service first when you also trigger `/announce`, since both write
   - Play methods, `skip` and `now_playing` return a `Track(title, url, album_id)`.
     `url` is `None` for Navidrome, whose stream URLs carry an auth token;
     `album_id` lets the bot upload the cover, which Telegram can't fetch.
+  - The queue is saved to `queue_state` at the end of every `_play_current_locked`
+    and cleared in `_clear_queue_locked`. `restore()` runs once from `post_init` in
+    a background task: it reattaches when the device is still playing the saved
+    content id, and otherwise keeps the queue without playing, so `skip` continues
+    it. Navidrome stream URLs, with their auth token, are therefore stored in the DB.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
@@ -158,6 +163,6 @@ service first when you also trigger `/announce`, since both write
   language-neutral and serving stays free of asset knowledge.
 - `storage.py` — sqlite (`cucinacast.db`, gitignored). `plays` keeps the last 20
   plays per query for recency exclusion; `search_cache` holds the raw pool with a
-  7-day TTL. Schema and legacy cleanup live in `init_db()`, called once from
+  7-day TTL; `queue_state` holds at most one row, the player's queue. Schema and legacy cleanup live in `init_db()`, called once from
   `bot.main()`, so `_connect()` stays free of DDL. Query lookups use `IS ?` so a
   `NULL` query compares correctly.
