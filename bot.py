@@ -8,7 +8,13 @@ import secrets
 import sys
 
 from dotenv import load_dotenv
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    Update,
+)
 from telegram.error import Conflict
 from telegram.ext import (
     Application,
@@ -51,6 +57,10 @@ BUTTON_LABEL_LENGTH = 60
 _choices = {}
 
 
+def _menu_keyboard():
+    return ReplyKeyboardMarkup(MENU_LAYOUT, resize_keyboard=True, is_persistent=True)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "CucinaCast: play music on the Nest Mini speaker.\n\n"
@@ -59,11 +69,21 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/announce <text> - speak a custom message on the Nest Mini; "
         "if you leave out the text, I'll ask for it\n"
         "/nowplaying - show the current track\n"
-        "/skip - skip to the next track\n"
+        "/next - play the next track\n"
         "/stop - stop playback\n"
+        "/menu - show the buttons below\n"
         "/whoami - show your Telegram user id\n\n"
-        "You can also just send a plain text message instead of /play."
+        "You can also just send a plain text message instead of /play, "
+        "or tap the buttons below.",
+        reply_markup=_menu_keyboard(),
     )
+
+
+async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed(update):
+        await _deny(update, context)
+        return
+    await update.message.reply_text("Menu:", reply_markup=_menu_keyboard())
 
 
 async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -325,6 +345,11 @@ async def _route_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await _deny(update, context)
         return
 
+    menu_action = MENU_BUTTONS.get(update.message.text)
+    if menu_action:
+        await menu_action(update, context)
+        return
+
     user_id = update.effective_user.id
     if user_id in _awaiting_announce_text:
         _awaiting_announce_text.discard(user_id)
@@ -380,7 +405,7 @@ async def nowplaying(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _reply_with_cover(update.message, _playing_text(track, state), track)
 
 
-async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def next_track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_allowed(update):
         await _deny(update, context)
         return
@@ -392,15 +417,26 @@ async def skip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         track = await asyncio.to_thread(player.skip)
     except RuntimeError as exc:
-        logger.info("Skip failed: %s", exc)
-        await update.message.reply_text(f"Couldn't skip: {exc}")
+        logger.info("Next track failed: %s", exc)
+        await update.message.reply_text(f"Couldn't play the next track: {exc}")
         return
     except Exception as exc:
-        logger.exception("Failed to skip track")
-        await update.message.reply_text(f"Couldn't skip: {exc}")
+        logger.exception("Failed to play the next track")
+        await update.message.reply_text(f"Couldn't play the next track: {exc}")
         return
 
     await _reply_with_cover(update.message, _playing_text(track), track)
+
+
+# Button taps arrive as plain text, so _route_text matches these labels first.
+MENU_BUTTONS = {
+    "▶️ Play": play,
+    "📢 Announce": announce,
+    "🎵 Now playing": nowplaying,
+    "⏭ Next": next_track,
+    "⏹ Stop": stop,
+}
+MENU_LAYOUT = [["▶️ Play", "📢 Announce"], ["🎵 Now playing", "⏭ Next", "⏹ Stop"]]
 
 
 conflict_detected = False
@@ -448,8 +484,9 @@ async def post_init(app: Application) -> None:
             BotCommand("play", "Play from Navidrome or YouTube"),
             BotCommand("announce", "Speak a custom message"),
             BotCommand("nowplaying", "Show the current track"),
-            BotCommand("skip", "Skip to the next track"),
+            BotCommand("next", "Play the next track"),
             BotCommand("stop", "Stop playback"),
+            BotCommand("menu", "Show the button menu"),
         ]
     )
     if motion.motion_detection_enabled():
@@ -483,8 +520,9 @@ def main() -> None:
     app.add_handler(CommandHandler("play", play))
     app.add_handler(CommandHandler("announce", announce))
     app.add_handler(CommandHandler("nowplaying", nowplaying))
-    app.add_handler(CommandHandler("skip", skip))
+    app.add_handler(CommandHandler("next", next_track))
     app.add_handler(CommandHandler("stop", stop))
+    app.add_handler(CommandHandler("menu", menu))
     app.add_handler(CommandHandler("whoami", whoami))
     app.add_handler(CallbackQueryHandler(_on_choice, pattern=f"^{CALLBACK_PREFIX}"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, _route_text))

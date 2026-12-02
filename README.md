@@ -161,13 +161,18 @@ Nest Mini.
   playback, then resume it from approximately where it left off. Same two-step prompt
   as `/play` if sent with no text.
 - `/nowplaying` — show the current track and its playback state.
-- `/skip` — skip to the next queued result.
+- `/next` — play the next queued result.
 - `/stop` — stop playback and clear the queue.
+- `/menu` — show the button menu again if it was hidden.
 - `/whoami` — reply with your Telegram user id, to put in `OWNER_USER_ID` /
   `ALLOWED_USER_IDS`.
 
 `/start` and `/whoami` are intentionally left out of the bot's `/`-menu (only the
 casting commands show there) but still work when typed.
+
+`/start` also shows a button menu under the message box: Play, Announce, Now
+playing, Next and Stop. A tap does the same as the command; Play and Announce ask
+for the query or text in a second message.
 
 ## Navidrome
 
@@ -175,7 +180,7 @@ Set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` to enable the
 Navidrome backend. `/play <query>` searches Navidrome's albums and tracks before
 YouTube. A match shows an inline keyboard with the albums, the matching tracks, and
 `Search YouTube`; nothing is cast until you pick one. An album is queued in track
-order and playback stops after the last track. A track is queued on its own. `/skip`
+order and playback stops after the last track. A track is queued on its own. `/next`
 still moves through that queue.
 
 Navidrome is queried through its Subsonic API with token authentication, so the
