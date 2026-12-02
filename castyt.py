@@ -542,5 +542,27 @@ class Player:
                 # Always clear our own state, even if the speaker can't be reached.
                 logger.warning("Speaker unavailable while stopping; cleared queue state")
 
+    def volume(self):
+        """The speaker volume, 0-100."""
+        with self._lock:
+            return self._volume_locked()
+
+    def set_volume(self, percent):
+        with self._lock:
+            return self._apply_volume_locked(percent)
+
+    def change_volume(self, delta):
+        with self._lock:
+            return self._apply_volume_locked(self._volume_locked() + delta)
+
+    def _volume_locked(self):
+        return round(self._ensure_device()._cast.status.volume_level * 100)
+
+    def _apply_volume_locked(self, percent):
+        level = max(0, min(100, percent))
+        # The status update lags, so report the level we set rather than re-read it.
+        self._ensure_device().volume(level / 100)
+        return level
+
 
 player = Player()
