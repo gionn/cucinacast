@@ -166,6 +166,14 @@ def search_youtube(query, count=SEARCH_RESULT_COUNT, exclude_ids=frozenset()):
     ]
 
 
+def _persist(save, *args):
+    """Saving the queue is best effort: a database error must not affect playback."""
+    try:
+        save(*args)
+    except Exception:
+        logger.exception("Failed to save the queue")
+
+
 class Player:
     """Holds one persistent Chromecast connection and auto-advances through a queue."""
 
@@ -219,7 +227,7 @@ class Player:
         self.queue = []
         self.index = -1
         self._clear_announcing()
-        storage.clear_queue()
+        _persist(storage.clear_queue)
 
     def _cleanup_external_stop(self):
         """Reset the player's playback state because the device stopped
@@ -294,7 +302,7 @@ class Player:
     def _end_announcement_locked(self):
         """The announcement is over, however it ended; bring the queue back."""
         self._clear_announcing()
-        if not 0 <= self.index < len(self.queue):
+        if self._interrupted_at_seconds is None or not 0 <= self.index < len(self.queue):
             return
         title = self.queue[self.index].get("title")
         try:
@@ -376,7 +384,9 @@ class Player:
         few seconds)."""
         with self._lock:
             self._announcing_content_id = url
-            playing = self.queue[self.index] if 0 <= self.index < len(self.queue) else None
+            # A queue restored while the speaker was quiet has no current content id.
+            active = self._current_content_id is not None and 0 <= self.index < len(self.queue)
+            playing = self.queue[self.index] if active else None
             self._interrupted_at_seconds = (
                 time.monotonic() - self._track_started_at if playing else None
             )
@@ -426,7 +436,7 @@ class Player:
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)
-        storage.save_queue(self.query, self.queue, self.index, url)
+        _persist(storage.save_queue, self.query, self.queue, self.index, url)
 
     def _play_next_locked(self):
         self.index += 1
@@ -520,6 +530,7 @@ class Player:
                     logger.exception("Failed to stop playback at the end of the queue")
         if not played:
             raise RuntimeError("No more tracks to play.")
+        self._start_polling()
         return _track(played)
 
     def now_playing(self):

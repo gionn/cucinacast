@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock
@@ -368,6 +369,7 @@ def test_new_media_status_resets_device_on_cast_error_resuming():
     player._announcing_content_id = "http://host/announce.mp3"
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._interrupted_at_seconds = 0.0
     player._play_current_locked = Mock(side_effect=CastError("fail"))
     player._reset_cast_device_locked = Mock()
     player._try_play_locked = Mock()
@@ -388,6 +390,7 @@ def test_new_media_status_falls_back_without_reset_on_generic_error_resuming():
     player._announcing_content_id = "http://host/announce.mp3"
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._interrupted_at_seconds = 0.0
     player._play_current_locked = Mock(side_effect=RuntimeError("boom"))
     player._reset_cast_device_locked = Mock()
     player._try_play_locked = Mock()
@@ -454,6 +457,7 @@ def test_announce_logs_the_track_it_interrupts(monkeypatch, caplog):
     player = castyt.Player()
     player.queue = [{"id": "a", "title": "Da Funk", "url": "u"}]
     player.index = 0
+    player._current_content_id = "u"
 
     with caplog.at_level(logging.INFO, logger="castyt"):
         player.announce("http://host/announce.mp3?t=first")
@@ -549,6 +553,7 @@ def test_announce_captures_interrupted_position_and_plays_url(monkeypatch):
     monkeypatch.setattr(castyt.time, "monotonic", lambda: 105.0)
     player.queue = [{"id": "a", "title": "A", "url": "u"}]
     player.index = 0
+    player._current_content_id = "u"
     player._track_started_at = 100.0
 
     player.announce("http://host/audio.mp3")
@@ -1425,3 +1430,67 @@ def test_restore_stops_waiting_for_a_status_that_never_comes(monkeypatch):
 
     start_polling.assert_not_called()
     assert [entry["id"] for entry in player.queue] == ["a", "b"]
+
+
+def _broken_db(monkeypatch, name):
+    monkeypatch.setattr(
+        storage, name, Mock(side_effect=sqlite3.OperationalError("database is locked"))
+    )
+
+
+def test_stop_reaches_the_speaker_when_the_database_fails(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    _broken_db(monkeypatch, "clear_queue")
+    player = castyt.Player()
+    player.queue = [_nav_entry("a")]
+    player.index = 0
+
+    player.stop()
+
+    device.stop.assert_called_once()
+    assert player.queue == []
+
+
+def test_a_database_failure_does_not_skip_a_playing_track(monkeypatch):
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    _broken_db(monkeypatch, "save_queue")
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+
+    track = player.play_entries([_nav_entry("a"), _nav_entry("b")], "album")
+
+    assert track.title == "A"
+    assert player.index == 0
+    device.controller.play_media_url.assert_called_once()
+
+
+def test_next_on_a_quietly_restored_queue_starts_the_heartbeat(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="IDLE", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+    player.restore()
+
+    player.skip()
+
+    start_polling.assert_called_once()
+
+
+def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="IDLE", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    player.restore()
+    announcement = "http://host/announce.mp3?t=1"
+
+    player.announce(announcement)
+    player.new_media_status(_media_status(announcement, state="IDLE", idle_reason="FINISHED"))
+
+    played = [call.args[0] for call in device.controller.play_media_url.call_args_list]
+    assert played == [announcement]
