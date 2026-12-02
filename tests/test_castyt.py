@@ -11,10 +11,12 @@ import castyt
 import navidrome
 import storage
 
+_REAL_STREAM_URL = navidrome.stream_url
+
 
 @pytest.fixture(autouse=True)
 def _fake_navidrome_urls(monkeypatch):
-    monkeypatch.setattr(navidrome, "stream_url", lambda song_id: f"http://nav/{song_id}")
+    monkeypatch.setattr(navidrome, "stream_url", lambda song_id, fmt=None: f"http://nav/{song_id}")
     monkeypatch.setattr(navidrome, "cover_url", lambda album_id: f"http://nav/art/{album_id}")
 
 
@@ -1501,7 +1503,9 @@ def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
 
 
 def test_the_saved_queue_holds_no_stream_credentials(monkeypatch):
-    monkeypatch.setattr(navidrome, "stream_url", lambda song_id: f"http://nav/{song_id}?t=secret")
+    monkeypatch.setattr(
+        navidrome, "stream_url", lambda song_id, fmt=None: f"http://nav/{song_id}?t=secret"
+    )
     monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
     player = castyt.Player()
     monkeypatch.setattr(player, "_start_polling", Mock())
@@ -1559,3 +1563,21 @@ def test_restore_survives_the_queue_being_cleared_once_reattached(monkeypatch):
     player._lock = _ClearingLock(player)
 
     player.restore()
+
+
+def test_a_queued_song_streams_in_the_format_it_was_queued_with(monkeypatch):
+    monkeypatch.setenv("NAVIDROME_URL", "http://navidrome")
+    monkeypatch.setenv("NAVIDROME_USER", "me")
+    monkeypatch.setenv("NAVIDROME_PASSWORD", "pw")
+    monkeypatch.setenv("NAVIDROME_FORMAT", "mp3")
+    monkeypatch.setattr(navidrome, "stream_url", _REAL_STREAM_URL)
+    device = _FakeDevice()
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    queued_as_raw = {**_nav_entry("a"), "content_type": "audio/flac", "format": "raw"}
+
+    player.play_entries([queued_as_raw], "album")
+
+    url = device.controller.play_media_url.call_args.args[0]
+    assert "format=raw" in url

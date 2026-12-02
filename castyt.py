@@ -411,7 +411,7 @@ class Player:
         if entry.get("content_type"):
             # A Navidrome stream is already a plain audio URL; resolving it
             # through yt-dlp would fail.
-            url = navidrome.stream_url(entry["id"])
+            url = navidrome.stream_url(entry["id"], entry.get("format"))
             album_id = entry.get("album_id")
             media = {
                 "title": entry["title"],

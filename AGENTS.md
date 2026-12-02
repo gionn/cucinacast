@@ -123,7 +123,7 @@ service first when you also trigger `/announce`, since both write
     stopped server costs at most `NAVIDROME_TIMEOUT` before the YouTube fallback.
   - `search` queries `/rest/search3` for albums and songs, then adds the parent
     albums of song matches, deduped by album id. `song_queue` rotates the song's
-    album to start at the song. `album_entries` and `song_entry` return queue entries with ids,
+    album to start at the song. `album_entries` and `song_entry` return queue entries with ids, the stream format,
     content type and metadata; `stream_url` and `cover_url` build the URLs the
     Nest Mini fetches, each with a fresh token. All failures become `NavidromeUnavailable`.
 - `bot.py` — Telegram wiring only. Handler bodies call into `player`,

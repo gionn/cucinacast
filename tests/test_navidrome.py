@@ -232,6 +232,7 @@ def test_song_entry_uses_the_song_suffix_for_raw_streams(configured, monkeypatch
     entry = navidrome.song_entry("s1")
 
     assert entry["content_type"] == "audio/flac"
+    assert entry.get("format") == "raw"
 
 
 def test_song_entry_raises_when_song_is_missing(configured, monkeypatch):
