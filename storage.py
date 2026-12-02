@@ -1,6 +1,7 @@
-"""Persistent sqlite storage for play history and search-result caching, no
+"""Persistent sqlite storage for play history, recent picks and search-result caching, no
 Telegram/casting dependency."""
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ DB_PATH = Path(__file__).parent / "cucinacast.db"
 
 HISTORY_LIMIT = 20
 CACHE_TTL_SECONDS = 7 * 24 * 3600
+RECENT_LIMIT = 20
 
 
 def _connect():
@@ -24,6 +26,10 @@ def init_db():
         conn.execute(
             "CREATE TABLE IF NOT EXISTS search_cache "
             "(query TEXT, video_id TEXT, title TEXT, view_count INTEGER, fetched_at REAL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS recent (kind TEXT, key TEXT, label TEXT, payload TEXT, "
+            "played_at REAL, PRIMARY KEY (kind, key))"
         )
         conn.execute("DROP TABLE IF EXISTS devices")  # legacy Bluetooth-presence table
         # No valid row has a NULL query; drop any that remain.
@@ -78,3 +84,33 @@ def store_pool(query, entries):
             "VALUES (?, ?, ?, ?, ?)",
             [(query, e["id"], e["title"], e.get("view_count"), fetched_at) for e in entries],
         )
+
+
+def record_recent(kind, key, label, payload):
+    """Remember a pick for the bare-/play shortcuts; replaying one moves it to the top."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO recent (kind, key, label, payload, played_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(kind, key) DO UPDATE SET "
+            "label = excluded.label, payload = excluded.payload, played_at = excluded.played_at",
+            (kind, key, label, json.dumps(payload), time.time()),
+        )
+        conn.execute(
+            "DELETE FROM recent WHERE rowid NOT IN ("
+            "SELECT rowid FROM recent ORDER BY played_at DESC, rowid DESC LIMIT ?"
+            ")",
+            (RECENT_LIMIT,),
+        )
+
+
+def recent_items(limit=RECENT_LIMIT):
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT kind, key, label, payload FROM recent "
+            "ORDER BY played_at DESC, rowid DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        {"kind": kind, "key": key, "label": label, "payload": json.loads(payload)}
+        for kind, key, label, payload in rows
+    ]

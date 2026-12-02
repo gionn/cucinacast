@@ -53,6 +53,7 @@ ANNOUNCE_MAX_LENGTH = 200
 CALLBACK_PREFIX = "choice:"
 MAX_PENDING_CHOICES = 50
 BUTTON_LABEL_LENGTH = 60
+RECENT_BUTTONS = 8
 
 _choices = {}
 
@@ -128,7 +129,14 @@ async def play(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = " ".join(context.args) if context.args else None
     if not query:
         _awaiting_play_text.add(user_id)
-        await update.message.reply_text("What do you want to play?")
+        recent = await asyncio.to_thread(_recent_picks)
+        if recent:
+            await update.message.reply_text(
+                "What do you want to play? Pick a recent one or type a search:",
+                reply_markup=_recent_keyboard(recent),
+            )
+        else:
+            await update.message.reply_text("What do you want to play?")
         return
 
     await _do_play(update, context, query)
@@ -195,6 +203,28 @@ def _choice_keyboard(query, found):
     return InlineKeyboardMarkup(rows)
 
 
+def _recent_picks():
+    return storage.recent_items(limit=RECENT_BUTTONS)
+
+
+def _recent_keyboard(items):
+    rows = []
+    for item in items:
+        if item["kind"] == "youtube":
+            choice = {"kind": "youtube", "query": item["key"]}
+        else:
+            choice = {"kind": item["kind"], item["kind"]: item["payload"]}
+        rows.append(_button(item["label"], choice))
+    return InlineKeyboardMarkup(rows)
+
+
+async def _remember_pick(kind, key, label, payload):
+    try:
+        await asyncio.to_thread(storage.record_recent, kind, key, label, payload)
+    except Exception:
+        logger.exception("Failed to remember %s %r as a recent pick", kind, key)
+
+
 async def _do_play(update: Update, context: ContextTypes.DEFAULT_TYPE, query: str) -> None:
     await update.message.reply_text(f"Searching for: {query}...")
 
@@ -222,6 +252,7 @@ async def _play_youtube(say, query):
         logger.exception("Failed to search/cast %r", query)
         await say(f"Couldn't play that: {exc}")
         return
+    await _remember_pick("youtube", query, _shorten(f"▶ {query}"), {"query": query})
     await say(_playing_text(track))
 
 
@@ -273,6 +304,7 @@ async def _play_album_choice(callback, album):
         logger.exception("Failed to play album %r", album.get("name"))
         await callback.edit_message_text(f"Couldn't play that album: {exc}")
         return
+    await _remember_pick("album", album["id"], _album_button_label(album), album)
     await _say_with_cover(
         callback, f"Now playing album: {_album_label(selected)}\n{track.title}", track
     )
@@ -287,6 +319,7 @@ async def _play_song_choice(callback, song):
         logger.exception("Failed to play track %r", song.get("title"))
         await callback.edit_message_text(f"Couldn't play that: {exc}")
         return
+    await _remember_pick("song", song["id"], f"♪ {_song_label(song)}", song)
     await _say_with_cover(callback, _playing_text(track), track)
 
 
@@ -303,6 +336,7 @@ async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await callback.answer("That selection expired. Send /play again.", show_alert=True)
         return
     await callback.answer()
+    _awaiting_play_text.discard(update.effective_user.id)
 
     if choice["kind"] == "youtube":
         await _play_youtube_choice(callback, choice["query"])

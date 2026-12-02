@@ -132,3 +132,56 @@ def test_store_pool_replaces_previous_entries():
     storage.store_pool("daft punk", [{"id": "b", "title": "Song B", "view_count": 200}])
     cached = storage.cached_pool("daft punk", min_count=1)
     assert [e["id"] for e in cached] == ["b"]
+
+
+def test_recent_items_empty_without_plays():
+    assert storage.recent_items() == []
+
+
+def test_recent_items_returns_newest_first_with_payload():
+    storage.record_recent("album", "a1", "Discovery", {"id": "a1", "name": "Discovery"})
+    storage.record_recent("youtube", "lofi", "lofi", {"query": "lofi"})
+
+    assert storage.recent_items() == [
+        {"kind": "youtube", "key": "lofi", "label": "lofi", "payload": {"query": "lofi"}},
+        {
+            "kind": "album",
+            "key": "a1",
+            "label": "Discovery",
+            "payload": {"id": "a1", "name": "Discovery"},
+        },
+    ]
+
+
+def test_record_recent_moves_a_replayed_item_to_the_top():
+    storage.record_recent("album", "a1", "Old label", {"id": "a1"})
+    storage.record_recent("youtube", "lofi", "lofi", {"query": "lofi"})
+    storage.record_recent("album", "a1", "Discovery", {"id": "a1"})
+
+    items = storage.recent_items()
+    assert [(i["kind"], i["key"], i["label"]) for i in items] == [
+        ("album", "a1", "Discovery"),
+        ("youtube", "lofi", "lofi"),
+    ]
+
+
+def test_record_recent_keeps_the_same_key_apart_across_kinds():
+    storage.record_recent("album", "x", "Album x", {})
+    storage.record_recent("song", "x", "Song x", {})
+
+    assert [i["kind"] for i in storage.recent_items()] == ["song", "album"]
+
+
+def test_record_recent_trims_to_the_limit(monkeypatch):
+    monkeypatch.setattr(storage, "RECENT_LIMIT", 3)
+    for n in range(5):
+        storage.record_recent("youtube", f"q{n}", f"q{n}", {"query": f"q{n}"})
+
+    assert [i["key"] for i in storage.recent_items(limit=10)] == ["q4", "q3", "q2"]
+
+
+def test_recent_items_honours_the_limit():
+    for n in range(3):
+        storage.record_recent("youtube", f"q{n}", f"q{n}", {"query": f"q{n}"})
+
+    assert [i["key"] for i in storage.recent_items(limit=2)] == ["q2", "q1"]
