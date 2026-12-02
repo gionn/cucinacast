@@ -564,3 +564,13 @@ def test_song_queue_plays_the_song_alone_without_an_album(configured, monkeypatc
 
     assert [entry["id"] for entry in entries] == ["s9"]
     assert calls == ["getSong"]
+
+
+def test_song_queue_plays_the_song_alone_when_the_album_is_empty(configured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(navidrome, "_request", _fake_album_and_song(calls, []))
+
+    entries = navidrome.song_queue("s9", "a1")
+
+    assert [entry["id"] for entry in entries] == ["s9"]
+    assert calls == ["getAlbum", "getSong"]

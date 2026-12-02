@@ -235,19 +235,23 @@ def _entry(song, album):
     }
 
 
-def album_entries(album_id):
+def _album_with_entries(album_id):
     body = _request("getAlbum", {"id": album_id})
     with _parsing("getAlbum"):
         album = body.get("album") or {}
-        songs = _as_list(album.get("song"))
-        if not songs:
-            raise NavidromeUnavailable("The album has no songs")
         return {
             "id": album.get("id") or album_id,
             "name": _text(album.get("name")),
             "artist": _text(album.get("artist")),
-            "entries": [_entry(song, album) for song in songs],
+            "entries": [_entry(song, album) for song in _as_list(album.get("song"))],
         }
+
+
+def album_entries(album_id):
+    album = _album_with_entries(album_id)
+    if not album["entries"]:
+        raise NavidromeUnavailable("The album has no songs")
+    return album
 
 
 def song_entry(song_id):
@@ -262,7 +266,7 @@ def song_entry(song_id):
 def song_queue(song_id, album_id):
     """The song's album, starting at the song and wrapping round to the tracks before it."""
     if album_id:
-        entries = album_entries(album_id)["entries"]
+        entries = _album_with_entries(album_id)["entries"]
         ids = [entry["id"] for entry in entries]
         if song_id in ids:
             start = ids.index(song_id)
