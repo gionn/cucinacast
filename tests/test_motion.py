@@ -222,7 +222,7 @@ def test_consumed_classification_is_not_reused_by_a_later_alarm(monkeypatch):
     categories = _run(
         _drive(
             monkeypatch,
-            timeout=5,
+            timeout=0.5,
             steps=[
                 (0, [_motion_message()]),
                 (0.1, [_class_message("Human")]),
