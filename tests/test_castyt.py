@@ -8,7 +8,14 @@ import pytest
 from catt.error import CastError
 
 import castyt
+import navidrome
 import storage
+
+
+@pytest.fixture(autouse=True)
+def _fake_navidrome_urls(monkeypatch):
+    monkeypatch.setattr(navidrome, "stream_url", lambda song_id: f"http://nav/{song_id}")
+    monkeypatch.setattr(navidrome, "cover_url", lambda album_id: f"http://nav/art/{album_id}")
 
 
 def _fake_entries():
@@ -1296,9 +1303,9 @@ def test_playing_saves_the_queue_and_stop_clears_it(monkeypatch):
 
     assert storage.load_queue() == {
         "query": None,
-        "entries": entries,
+        "entries": [{key: e[key] for key in ("id", "title", "content_type")} for e in entries],
         "index": 1,
-        "content_id": "http://nav/b",
+        "content_hash": storage.content_hash("http://nav/b"),
     }
 
     player.stop()
@@ -1494,3 +1501,100 @@ def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
 
     played = [call.args[0] for call in device.controller.play_media_url.call_args_list]
     assert played == [announcement]
+
+
+def _secret_nav_entry(id):
+    return {
+        **_nav_entry(id),
+        "url": f"http://nav/{id}?t=secrettoken",
+        "thumb": "http://nav/art/al?t=secrettoken",
+        "album_id": "al",
+    }
+
+
+def test_the_saved_queue_holds_no_stream_credentials(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+
+    player.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
+
+    with sqlite3.connect(storage.DB_PATH) as conn:
+        row = conn.execute("SELECT * FROM queue_state").fetchone()
+    assert row is not None
+    assert "secrettoken" not in repr(row)
+
+
+def test_a_restored_queue_plays_with_fresh_stream_credentials(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    first = castyt.Player()
+    monkeypatch.setattr(first, "_start_polling", Mock())
+    first.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
+    device = _device_reporting(player_state="IDLE", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    player.restore()
+
+    player.skip()
+
+    call = device.controller.play_media_url.call_args
+    assert call.args[0] == "http://nav/b"
+    assert call.kwargs["thumb"] == "http://nav/art/al"
+
+
+def test_restore_reattaches_to_a_secret_stream_url(monkeypatch):
+    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
+    first = castyt.Player()
+    monkeypatch.setattr(first, "_start_polling", Mock())
+    first.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
+    playing = "http://nav/a?t=secrettoken"
+    device = _device_reporting(player_state="PLAYING", content_id=playing, current_time=5)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    assert player._current_content_id == playing
+
+
+def test_a_finished_status_without_content_id_does_not_start_a_restored_queue(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="IDLE", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    player.restore()
+
+    player.new_media_status(_media_status(None, state="IDLE", idle_reason="FINISHED"))
+
+    device.controller.play_media_url.assert_not_called()
+
+
+class _ClearingLock:
+    """Empties the queue right after release, like a /stop racing restore()."""
+
+    def __init__(self, player):
+        self._player = player
+        self._lock = threading.RLock()
+
+    def __enter__(self):
+        self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+        self._player.queue = []
+
+
+def test_restore_survives_the_queue_being_cleared_once_reattached(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="PLAYING", content_id="http://nav/a", current_time=5)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    monkeypatch.setattr(player, "_start_polling", Mock())
+    player._lock = _ClearingLock(player)
+
+    player.restore()

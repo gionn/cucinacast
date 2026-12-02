@@ -600,6 +600,9 @@ async def post_init(app: Application) -> None:
 
 
 async def post_stop(app: Application) -> None:
+    if _restore_task is not None:
+        # Cancelling can't stop the to_thread worker, so wait for it.
+        await _restore_task
     if _motion_task is not None:
         _motion_task.cancel()
         try:

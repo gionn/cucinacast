@@ -15,6 +15,7 @@ from catt.error import CastError
 from catt.stream_info import StreamInfo
 from yt_dlp import YoutubeDL
 
+import navidrome
 import storage
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,24 @@ def search_youtube(query, count=SEARCH_RESULT_COUNT, exclude_ids=frozenset()):
         }
         for e in top
     ]
+
+
+def _storable(entry):
+    """Navidrome URLs carry an auth token, so they are rebuilt from ids on restore."""
+    if not entry.get("content_type"):
+        return entry
+    return {key: value for key, value in entry.items() if key not in ("url", "thumb")}
+
+
+def _restored(entry):
+    if not entry.get("content_type"):
+        return entry
+    album_id = entry.get("album_id")
+    return {
+        **entry,
+        "url": navidrome.stream_url(entry["id"]),
+        "thumb": navidrome.cover_url(album_id) if album_id else None,
+    }
 
 
 def _persist(save, *args):
@@ -363,7 +382,7 @@ class Player:
                 # ours, so a FINISHED can belong to media the user started.
                 logger.info("No active playback queue; ignoring finished media")
                 return
-            if finished_content_id != self._current_content_id:
+            if finished_content_id is None or finished_content_id != self._current_content_id:
                 # The finished media isn't the one we loaded, so it isn't ours to
                 # advance.
                 logger.info(
@@ -436,7 +455,13 @@ class Player:
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
         self._track_started_at = time.monotonic() - (current_time or 0)
-        _persist(storage.save_queue, self.query, self.queue, self.index, url)
+        _persist(
+            storage.save_queue,
+            self.query,
+            [_storable(entry) for entry in self.queue],
+            self.index,
+            url,
+        )
 
     def _play_next_locked(self):
         self.index += 1
@@ -561,12 +586,12 @@ class Player:
         """Pick up the queue saved before a restart: reattach if the speaker is
         still playing its track, otherwise keep it quiet for skip() to continue."""
         try:
-            reattached = self._restore_queue()
+            reattached_title = self._restore_queue()
         except Exception:
             logger.exception("Failed to restore the saved queue")
             return
-        if reattached:
-            logger.info("Reattached to %r after restart", self.queue[self.index].get("title"))
+        if reattached_title is not None:
+            logger.info("Reattached to %r after restart", reattached_title)
             self._start_polling()
 
     @staticmethod
@@ -581,26 +606,30 @@ class Player:
         return info
 
     def _restore_queue(self):
+        """The title of the track reattached to, or None when nothing is playing."""
         with self._lock:
             # Loaded under the lock so a /play during discovery isn't overwritten.
             saved = storage.load_queue()
             if saved is None:
-                return False
+                return None
             self.query = saved["query"]
-            self.queue = saved["entries"]
+            self.queue = [_restored(entry) for entry in saved["entries"]]
             self.index = saved["index"]
             try:
                 info = self._first_media_info(self._ensure_device())
             except DeviceUnavailable:
                 logger.warning("Speaker unavailable; keeping the saved queue for later")
-                return False
+                return None
+            content_id = info.get("content_id")
             playing = info.get("player_state") in ("PLAYING", "BUFFERING", "PAUSED")
-            if not (playing and info.get("content_id") == saved["content_id"]):
+            if not (
+                playing and content_id and storage.content_hash(content_id) == saved["content_hash"]
+            ):
                 logger.info("Saved queue restored; the speaker is not playing it")
-                return False
-            self._current_content_id = saved["content_id"]
+                return None
+            self._current_content_id = content_id
             self._track_started_at = time.monotonic() - (info.get("current_time") or 0)
-            return True
+            return self.queue[self.index].get("title")
 
     def volume(self):
         """The speaker volume, 0-100."""

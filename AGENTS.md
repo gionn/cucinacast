@@ -85,7 +85,9 @@ service first when you also trigger `/announce`, since both write
     and cleared in `_clear_queue_locked`. `restore()` runs once from `post_init` in
     a background task: it reattaches when the device is still playing the saved
     content id, and otherwise keeps the queue without playing, so `skip` continues
-    it. Navidrome stream URLs, with their auth token, are therefore stored in the DB.
+    it. Navidrome entries are saved without `url` and `thumb` and rebuilt from
+    their ids on restore, and the content id is saved only as a SHA-256 hash.
+    `post_stop` awaits the restore task, since its thread cannot be cancelled.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
     position is approximate: wall-clock elapsed time, captured before speaking,
@@ -168,3 +170,7 @@ service first when you also trigger `/announce`, since both write
   7-day TTL; `queue_state` holds at most one row, the player's queue. Schema and legacy cleanup live in `init_db()`, called once from
   `bot.main()`, so `_connect()` stays free of DDL. Query lookups use `IS ?` so a
   `NULL` query compares correctly.
+  - Never write secrets to the database: no tokens, passwords, or URLs that carry
+    them (Navidrome stream and cover URLs do). Store the ids they are built from
+    and rebuild them on read, or store a hash when only equality matters. The
+    file has default permissions and may be copied or backed up.

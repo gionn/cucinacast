@@ -719,3 +719,20 @@ def test_volume_button_denies_a_disallowed_user(monkeypatch):
 
     change.assert_not_called()
     update.callback_query.answer.assert_awaited_once()
+
+
+def test_post_stop_waits_for_the_restore_task(monkeypatch):
+    monkeypatch.setattr(bot, "_motion_task", None)
+    finished = []
+
+    async def slow_restore():
+        await asyncio.sleep(0.01)
+        finished.append(True)
+
+    async def run():
+        monkeypatch.setattr(bot, "_restore_task", asyncio.create_task(slow_restore()))
+        await bot.post_stop(SimpleNamespace())
+
+    _run(run())
+
+    assert finished == [True]

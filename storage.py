@@ -1,6 +1,7 @@
 """Persistent sqlite storage for play history and search-result caching, no
 Telegram/casting dependency."""
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -26,9 +27,13 @@ def init_db():
             "CREATE TABLE IF NOT EXISTS search_cache "
             "(query TEXT, video_id TEXT, title TEXT, view_count INTEGER, fetched_at REAL)"
         )
+        queue_columns = {row[1] for row in conn.execute("PRAGMA table_info(queue_state)")}
+        if queue_columns and "content_hash" not in queue_columns:
+            # The old layout stored stream URLs with their auth token.
+            conn.execute("DROP TABLE queue_state")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
-            "query TEXT, entries TEXT, idx INTEGER, content_id TEXT, saved_at REAL)"
+            "query TEXT, entries TEXT, idx INTEGER, content_hash TEXT, saved_at REAL)"
         )
         conn.execute("DROP TABLE IF EXISTS devices")  # legacy Bluetooth-presence table
         # No valid row has a NULL query; drop any that remain.
@@ -85,29 +90,35 @@ def store_pool(query, entries):
         )
 
 
+def content_hash(content_id):
+    """Stands in for a content id in the database: Navidrome ones carry an auth token."""
+    return hashlib.sha256(content_id.encode("utf-8")).hexdigest()
+
+
 def save_queue(query, entries, index, content_id):
-    """Keep the player's queue so it survives a restart; one row at most."""
+    """Keep the player's queue so it survives a restart; one row at most. Entries
+    must already be free of credentials."""
     with _connect() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO queue_state "
-            "(id, query, entries, idx, content_id, saved_at) VALUES (1, ?, ?, ?, ?, ?)",
-            (query, json.dumps(entries), index, content_id, time.time()),
+            "(id, query, entries, idx, content_hash, saved_at) VALUES (1, ?, ?, ?, ?, ?)",
+            (query, json.dumps(entries), index, content_hash(content_id), time.time()),
         )
 
 
 def load_queue():
     with _connect() as conn:
         row = conn.execute(
-            "SELECT query, entries, idx, content_id FROM queue_state WHERE id = 1"
+            "SELECT query, entries, idx, content_hash FROM queue_state WHERE id = 1"
         ).fetchone()
     if row is None:
         return None
-    query, entries, index, content_id = row
+    query, entries, index, saved_hash = row
     return {
         "query": query,
         "entries": json.loads(entries),
         "index": index,
-        "content_id": content_id,
+        "content_hash": saved_hash,
     }
 
 

@@ -143,7 +143,7 @@ def test_saved_queue_round_trips():
         "query": "daft punk",
         "entries": entries,
         "index": 1,
-        "content_id": "http://stream/b",
+        "content_hash": storage.content_hash("http://stream/b"),
     }
 
 
@@ -162,3 +162,21 @@ def test_cleared_queue_loads_as_nothing():
     storage.clear_queue()
 
     assert storage.load_queue() is None
+
+
+def test_init_db_replaces_a_queue_table_that_stored_raw_content_ids():
+    with sqlite3.connect(storage.DB_PATH) as conn:
+        conn.execute("DROP TABLE IF EXISTS queue_state")
+        conn.execute(
+            "CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
+            "query TEXT, entries TEXT, idx INTEGER, content_id TEXT, saved_at REAL)"
+        )
+        conn.execute(
+            "INSERT INTO queue_state VALUES (1, NULL, '[]', 0, 'http://nav/a?t=secrettoken', 0)"
+        )
+
+    storage.init_db()
+
+    assert storage.load_queue() is None
+    storage.save_queue(None, [{"id": "a"}], 0, "http://nav/a")
+    assert storage.load_queue()["entries"] == [{"id": "a"}]
