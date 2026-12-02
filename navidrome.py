@@ -134,11 +134,19 @@ def _text(value):
     return "" if value is None else str(value)
 
 
+def _count(value):
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def _album(item):
     return {
         "id": item["id"],
         "name": _text(item.get("name") or item.get("title")),
         "artist": _text(item.get("artist")),
+        "song_count": _count(item.get("songCount")),
+        "year": _count(item.get("year")),
     }
 
 
@@ -149,6 +157,7 @@ def _song(item):
         "artist": _text(item.get("artist")),
         "album": _text(item.get("album")),
         "album_id": item.get("albumId") or "",
+        "year": _count(item.get("year")),
     }
 
 
@@ -160,7 +169,15 @@ def _with_song_albums(albums, songs, limit):
         if not album_id or not song["album"] or album_id in seen:
             continue
         seen.add(album_id)
-        merged.append({"id": album_id, "name": song["album"], "artist": song["artist"]})
+        merged.append(
+            {
+                "id": album_id,
+                "name": song["album"],
+                "artist": song["artist"],
+                "song_count": None,
+                "year": song["year"],
+            }
+        )
     return merged[:limit]
 
 
@@ -240,6 +257,17 @@ def song_entry(song_id):
         if not song:
             raise NavidromeUnavailable("The song was not found")
         return _entry(song, {})
+
+
+def song_queue(song_id, album_id):
+    """The song's album, starting at the song and wrapping round to the tracks before it."""
+    if album_id:
+        entries = album_entries(album_id)["entries"]
+        ids = [entry["id"] for entry in entries]
+        if song_id in ids:
+            start = ids.index(song_id)
+            return entries[start:] + entries[:start]
+    return [song_entry(song_id)]
 
 
 def stream_url(song_id):

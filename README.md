@@ -151,8 +151,9 @@ Nest Mini.
 - `/start` — explains what the bot does and lists the commands below.
 - `/play <query>` — with Navidrome configured, search it first. If albums or tracks
   match, reply with buttons for up to five albums, up to five tracks, and a
-  `Search YouTube` button. An album plays in track order and then stops; a track plays
-  once. With no Navidrome match, or if the server can't be reached, the search goes
+  `Search YouTube` button. Album buttons show 💿 with the track count and year, track
+  buttons show ♪. An album plays in track order and then stops. A track plays its
+  whole album, starting from that track and wrapping round to the ones before it. With no Navidrome match, or if the server can't be reached, the search goes
   straight to YouTube without asking. Also triggered by sending any plain text message
   (no need for the `/play` prefix). YouTube results auto-advance, fetching more for the
   same query when the queue runs out and going until `/stop`. Unplayable results
@@ -175,7 +176,9 @@ Set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` to enable the
 Navidrome backend. `/play <query>` searches Navidrome's albums and tracks before
 YouTube. A match shows an inline keyboard with the albums, the matching tracks, and
 `Search YouTube`; nothing is cast until you pick one. An album is queued in track
-order and playback stops after the last track. A track is queued on its own. `/skip`
+order and playback stops after the last track. A track queues its album starting from
+that track, then the tracks before it, so each plays once; a track that can't be found
+in its album is queued on its own. `/skip`
 still moves through that queue.
 
 Navidrome is queried through its Subsonic API with token authentication, so the

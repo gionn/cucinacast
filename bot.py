@@ -128,6 +128,17 @@ def _album_label(album):
     return _label(album.get("name") or "Unknown album", album.get("artist"))
 
 
+def _album_button_label(album):
+    details = []
+    count = album.get("song_count")
+    if count:
+        details.append(f"{count} track" if count == 1 else f"{count} tracks")
+    if album.get("year"):
+        details.append(str(album["year"]))
+    suffix = f" ({', '.join(details)})" if details else ""
+    return f"💿 {_album_label(album)}{suffix}"
+
+
 def _song_label(song):
     return _label(song.get("title") or "Unknown track", song.get("artist"))
 
@@ -154,7 +165,8 @@ def _button(label, choice):
 
 def _choice_keyboard(query, found):
     rows = [
-        _button(_album_label(album), {"kind": "album", "album": album}) for album in found["albums"]
+        _button(_album_button_label(album), {"kind": "album", "album": album})
+        for album in found["albums"]
     ]
     rows += [
         _button(f"♪ {_song_label(song)}", {"kind": "song", "song": song}) for song in found["songs"]
@@ -249,8 +261,8 @@ async def _play_album_choice(callback, album):
 async def _play_song_choice(callback, song):
     await callback.edit_message_text(f"Loading: {_song_label(song)}...")
     try:
-        entry = await asyncio.to_thread(navidrome.song_entry, song["id"])
-        track = await asyncio.to_thread(player.play_entries, [entry], song.get("title") or "track")
+        entries = await asyncio.to_thread(navidrome.song_queue, song["id"], song.get("album_id"))
+        track = await asyncio.to_thread(player.play_entries, entries, song.get("title") or "track")
     except Exception as exc:
         logger.exception("Failed to play track %r", song.get("title"))
         await callback.edit_message_text(f"Couldn't play that: {exc}")
