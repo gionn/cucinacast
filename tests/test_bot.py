@@ -595,150 +595,113 @@ def test_shows_the_menu_keyboard(monkeypatch, handler):
     ]
 
 
-def _recent_buttons(update):
-    markup = update.message.reply_text.await_args.kwargs["reply_markup"]
-    return [row[0] for row in markup.inline_keyboard]
+def _bare_play():
+    update = _update(user_id=1)
+    _run(bot.play(update, _context()))
+    return update
+
+
+def _recent_markup(update):
+    return update.message.reply_text.await_args.kwargs["reply_markup"]
+
+
+def _tap_first_recent(update):
+    button = _recent_markup(update).inline_keyboard[0][0]
+    _run(bot._on_choice(_callback_update(data=button.callback_data), _context()))
+
+
+def _play_choice(choice):
+    token = bot._remember_choice(choice)
+    _run(bot._on_choice(_callback_update(data=f"choice:{token}"), _context()))
+
+
+def _stub_navidrome_playback(monkeypatch):
+    entries = [{"id": "s1", "title": "One More Time"}]
+    album_entries = Mock(return_value={**_album(), "entries": entries})
+    song_queue = Mock(return_value=entries)
+    monkeypatch.setattr(bot.navidrome, "album_entries", album_entries)
+    monkeypatch.setattr(bot.navidrome, "song_queue", song_queue)
+    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
+    play_entries = Mock(return_value=Track("One More Time", None, "a1"))
+    monkeypatch.setattr(bot.player, "play_entries", play_entries)
+    return album_entries, song_queue, play_entries
+
+
+def _stub_youtube_playback(monkeypatch):
+    monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
+    play_search = Mock(return_value=Track("Track", "https://y/w", None))
+    monkeypatch.setattr(bot.player, "play_search", play_search)
+    return play_search
 
 
 def test_bare_play_without_history_just_asks():
-    update = _update(user_id=1)
-
-    _run(bot.play(update, _context()))
+    update = _bare_play()
 
     update.message.reply_text.assert_awaited_once_with("What do you want to play?")
     assert 1 in bot._awaiting_play_text
 
 
-def test_bare_play_offers_recent_picks_newest_first():
-    storage.record_recent("album", "a1", "💿 Discovery — Daft Punk", _album())
-    storage.record_recent("song", "s1", "♪ One More Time — Daft Punk", _song())
-    storage.record_recent("youtube", "lofi beats", "▶ lofi beats", {"query": "lofi beats"})
-    update = _update(user_id=1)
+def test_bare_play_falls_back_to_the_plain_prompt_when_history_fails(monkeypatch):
+    monkeypatch.setattr(bot.storage, "recent_searches", Mock(side_effect=OSError("locked")))
 
-    _run(bot.play(update, _context()))
+    update = _bare_play()
 
-    labels = [button.text for button in _recent_buttons(update)]
-    assert labels == ["▶ lofi beats", "♪ One More Time — Daft Punk", "💿 Discovery — Daft Punk"]
+    update.message.reply_text.assert_awaited_once_with("What do you want to play?")
     assert 1 in bot._awaiting_play_text
 
 
-def test_bare_play_caps_the_recent_buttons(monkeypatch):
-    monkeypatch.setattr(bot, "RECENT_BUTTONS", 2)
-    for n in range(4):
-        storage.record_recent("youtube", f"q{n}", f"q{n}", {"query": f"q{n}"})
-    update = _update()
+def test_bare_play_offers_recent_searches_newest_first():
+    storage.record_search("album", "a1", {"kind": "album", "album": _album()})
+    storage.record_search("song", "s1", {"kind": "song", "song": _song()})
+    storage.record_search("youtube", "lofi beats", {"kind": "youtube", "query": "lofi beats"})
 
-    _run(bot.play(update, _context()))
+    update = _bare_play()
 
-    assert [button.text for button in _recent_buttons(update)] == ["q3", "q2"]
-
-
-def _tap(button):
-    update = _callback_update(data=button.callback_data)
-    _run(bot._on_choice(update, _context()))
-    return update
+    assert _inline_labels(_recent_markup(update)) == [
+        "▶ lofi beats",
+        "♪ One More Time — Daft Punk",
+        "💿 Discovery — Daft Punk (14 tracks, 2001)",
+    ]
+    assert 1 in bot._awaiting_play_text
 
 
-def test_recent_album_button_replays_the_album(monkeypatch):
-    storage.record_recent("album", "a1", "💿 Discovery", _album())
-    update = _update()
-    _run(bot.play(update, _context()))
-    entries = [{"id": "s1", "title": "One More Time"}]
-    album_entries = Mock(return_value={**_album(), "entries": entries})
-    monkeypatch.setattr(bot.navidrome, "album_entries", album_entries)
-    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
-    play_mock = Mock(return_value=Track("One More Time", None, "a1"))
-    monkeypatch.setattr(bot.player, "play_entries", play_mock)
+def test_a_played_album_can_be_replayed_from_bare_play(monkeypatch):
+    album_entries, _, play_entries = _stub_navidrome_playback(monkeypatch)
+    _play_choice({"kind": "album", "album": _album()})
+    album_entries.reset_mock()
+    play_entries.reset_mock()
 
-    _tap(_recent_buttons(update)[0])
+    update = _bare_play()
+    _tap_first_recent(update)
 
+    assert _inline_labels(_recent_markup(update)) == [bot._album_button_label(_album())]
     album_entries.assert_called_once_with("a1")
-    play_mock.assert_called_once_with(entries, "Discovery")
+    play_entries.assert_called_once()
     assert 1 not in bot._awaiting_play_text
 
 
-def test_recent_song_button_replays_the_song(monkeypatch):
-    storage.record_recent("song", "s1", "♪ One More Time", _song())
-    update = _update()
-    _run(bot.play(update, _context()))
-    song_queue = Mock(return_value=[{"id": "s1", "title": "One More Time"}])
-    monkeypatch.setattr(bot.navidrome, "song_queue", song_queue)
-    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
-    monkeypatch.setattr(
-        bot.player, "play_entries", Mock(return_value=Track("One More Time", None, "a1"))
-    )
+def test_a_played_song_can_be_replayed_from_bare_play(monkeypatch):
+    _, song_queue, _ = _stub_navidrome_playback(monkeypatch)
+    _play_choice({"kind": "song", "song": _song()})
+    song_queue.reset_mock()
 
-    _tap(_recent_buttons(update)[0])
+    update = _bare_play()
+    _tap_first_recent(update)
 
+    assert _inline_labels(_recent_markup(update)) == ["♪ One More Time — Daft Punk"]
     song_queue.assert_called_once_with("s1", "a1")
 
 
-def test_recent_youtube_button_reruns_the_query(monkeypatch):
-    storage.record_recent("youtube", "lofi beats", "▶ lofi beats", {"query": "lofi beats"})
-    update = _update()
-    _run(bot.play(update, _context()))
-    play_mock = Mock(return_value=Track("Track", "https://youtube/watch", None))
-    monkeypatch.setattr(bot.player, "play_search", play_mock)
-
-    _tap(_recent_buttons(update)[0])
-
-    play_mock.assert_called_once_with("lofi beats")
-
-
-def _recent_keys():
-    return [(item["kind"], item["key"]) for item in storage.recent_items()]
-
-
-def test_playing_an_album_records_it(monkeypatch):
-    token = bot._remember_choice({"kind": "album", "album": _album()})
-    monkeypatch.setattr(
-        bot.navidrome,
-        "album_entries",
-        lambda album_id: {**_album(), "entries": [{"id": "s1", "title": "One More Time"}]},
-    )
-    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
-    monkeypatch.setattr(
-        bot.player, "play_entries", Mock(return_value=Track("One More Time", None, "a1"))
-    )
-
-    _run(bot._on_choice(_callback_update(data=f"choice:{token}"), _context()))
-
-    [item] = storage.recent_items()
-    assert (item["kind"], item["key"]) == ("album", "a1")
-    assert item["label"] == bot._album_button_label(_album())
-    assert item["payload"] == _album()
-
-
-def test_playing_a_song_records_it(monkeypatch):
-    token = bot._remember_choice({"kind": "song", "song": _song()})
-    monkeypatch.setattr(bot.navidrome, "song_queue", Mock(return_value=[{"id": "s1"}]))
-    monkeypatch.setattr(bot.navidrome, "cover_art", Mock(return_value=None))
-    monkeypatch.setattr(
-        bot.player, "play_entries", Mock(return_value=Track("One More Time", None, "a1"))
-    )
-
-    _run(bot._on_choice(_callback_update(data=f"choice:{token}"), _context()))
-
-    [item] = storage.recent_items()
-    assert (item["kind"], item["key"], item["label"]) == (
-        "song",
-        "s1",
-        "♪ One More Time — Daft Punk",
-    )
-    assert item["payload"] == _song()
-
-
-def test_playing_a_youtube_query_records_it(monkeypatch):
-    monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
-    monkeypatch.setattr(
-        bot.player, "play_search", Mock(return_value=Track("Track", "https://y/w", None))
-    )
-
+def test_a_played_youtube_query_can_be_replayed_from_bare_play(monkeypatch):
+    play_search = _stub_youtube_playback(monkeypatch)
     _run(bot._do_play(_update(text="lofi beats"), _context(), "lofi beats"))
+    play_search.reset_mock()
 
-    [item] = storage.recent_items()
-    assert (item["kind"], item["key"], item["label"]) == ("youtube", "lofi beats", "▶ lofi beats")
-    assert item["payload"] == {"query": "lofi beats"}
+    update = _bare_play()
+    _tap_first_recent(update)
+
+    assert _inline_labels(_recent_markup(update)) == ["▶ lofi beats"]
+    play_search.assert_called_once_with("lofi beats")
 
 
 def test_a_failed_play_records_nothing(monkeypatch):
@@ -747,15 +710,12 @@ def test_a_failed_play_records_nothing(monkeypatch):
 
     _run(bot._do_play(_update(text="lofi beats"), _context(), "lofi beats"))
 
-    assert storage.recent_items() == []
+    assert storage.recent_searches() == []
 
 
 def test_a_storage_failure_does_not_break_playback(monkeypatch):
-    monkeypatch.setattr(bot.navidrome, "enabled", lambda: False)
-    monkeypatch.setattr(
-        bot.player, "play_search", Mock(return_value=Track("Track", "https://y/w", None))
-    )
-    monkeypatch.setattr(bot.storage, "record_recent", Mock(side_effect=OSError("disk full")))
+    _stub_youtube_playback(monkeypatch)
+    monkeypatch.setattr(bot.storage, "record_search", Mock(side_effect=OSError("disk full")))
     update = _update(text="lofi beats")
 
     _run(bot._do_play(update, _context(), "lofi beats"))

@@ -134,54 +134,41 @@ def test_store_pool_replaces_previous_entries():
     assert [e["id"] for e in cached] == ["b"]
 
 
-def test_recent_items_empty_without_plays():
-    assert storage.recent_items() == []
+def test_recent_searches_empty_without_plays():
+    assert storage.recent_searches() == []
 
 
-def test_recent_items_returns_newest_first_with_payload():
-    storage.record_recent("album", "a1", "Discovery", {"id": "a1", "name": "Discovery"})
-    storage.record_recent("youtube", "lofi", "lofi", {"query": "lofi"})
+def test_recent_searches_returns_choices_newest_first():
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1"}})
+    storage.record_search("youtube", "lofi", {"kind": "youtube", "query": "lofi"})
 
-    assert storage.recent_items() == [
-        {"kind": "youtube", "key": "lofi", "label": "lofi", "payload": {"query": "lofi"}},
-        {
-            "kind": "album",
-            "key": "a1",
-            "label": "Discovery",
-            "payload": {"id": "a1", "name": "Discovery"},
-        },
+    assert storage.recent_searches() == [
+        {"kind": "youtube", "query": "lofi"},
+        {"kind": "album", "album": {"id": "a1"}},
     ]
 
 
-def test_record_recent_moves_a_replayed_item_to_the_top():
-    storage.record_recent("album", "a1", "Old label", {"id": "a1"})
-    storage.record_recent("youtube", "lofi", "lofi", {"query": "lofi"})
-    storage.record_recent("album", "a1", "Discovery", {"id": "a1"})
+def test_record_search_moves_a_replayed_search_to_the_top():
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1", "name": "Old"}})
+    storage.record_search("youtube", "lofi", {"kind": "youtube", "query": "lofi"})
+    storage.record_search("album", "a1", {"kind": "album", "album": {"id": "a1", "name": "New"}})
 
-    items = storage.recent_items()
-    assert [(i["kind"], i["key"], i["label"]) for i in items] == [
-        ("album", "a1", "Discovery"),
-        ("youtube", "lofi", "lofi"),
+    assert storage.recent_searches() == [
+        {"kind": "album", "album": {"id": "a1", "name": "New"}},
+        {"kind": "youtube", "query": "lofi"},
     ]
 
 
-def test_record_recent_keeps_the_same_key_apart_across_kinds():
-    storage.record_recent("album", "x", "Album x", {})
-    storage.record_recent("song", "x", "Song x", {})
+def test_record_search_keeps_the_same_key_apart_across_kinds():
+    storage.record_search("album", "x", {"kind": "album"})
+    storage.record_search("song", "x", {"kind": "song"})
 
-    assert [i["kind"] for i in storage.recent_items()] == ["song", "album"]
+    assert storage.recent_searches() == [{"kind": "song"}, {"kind": "album"}]
 
 
-def test_record_recent_trims_to_the_limit(monkeypatch):
-    monkeypatch.setattr(storage, "RECENT_LIMIT", 3)
+def test_record_search_trims_to_the_limit(monkeypatch):
+    monkeypatch.setattr(storage, "RECENT_SEARCHES_LIMIT", 3)
     for n in range(5):
-        storage.record_recent("youtube", f"q{n}", f"q{n}", {"query": f"q{n}"})
+        storage.record_search("youtube", f"q{n}", {"kind": "youtube", "query": f"q{n}"})
 
-    assert [i["key"] for i in storage.recent_items(limit=10)] == ["q4", "q3", "q2"]
-
-
-def test_recent_items_honours_the_limit():
-    for n in range(3):
-        storage.record_recent("youtube", f"q{n}", f"q{n}", {"query": f"q{n}"})
-
-    assert [i["key"] for i in storage.recent_items(limit=2)] == ["q2", "q1"]
+    assert [c["query"] for c in storage.recent_searches()] == ["q4", "q3", "q2"]

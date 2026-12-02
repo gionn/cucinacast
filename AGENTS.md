@@ -128,9 +128,9 @@ service first when you also trigger `/announce`, since both write
   - Bare `/play` and `/announce` fall back to a two-step prompt: the user id goes
     into `_awaiting_play_text`/`_awaiting_announce_text`, and `_route_text` (the
     catch-all text handler) consumes the next message before defaulting to `/play`.
-    Bare `/play` also offers recent picks as `_choices` buttons. A pick is recorded
-    in `recent` only after it starts playing: a Navidrome album or song, or a YouTube
-    query (replayed as a fresh search, not the exact video).
+    Bare `/play` also offers recent searches as `_choices` buttons. A search is
+    recorded in `recent_searches` only after it starts playing: a Navidrome album
+    or song, or a YouTube query (replayed as a fresh search, not the exact video).
   - The reply-keyboard menu (`MENU_BUTTONS`, shown by `/start` and `/menu`) sends
     its label as plain text, so `_route_text` dispatches exact labels to their
     command handlers before the pending-prompt and default-`/play` branches.
@@ -162,8 +162,9 @@ service first when you also trigger `/announce`, since both write
   TTS language plus quiet-hour gating. Each stays separate so `motion.py` stays
   language-neutral and serving stays free of asset knowledge.
 - `storage.py` — sqlite (`cucinacast.db`, gitignored). `plays` keeps the last 20
-  plays per query for recency exclusion; `recent` keeps the last 20 picks, one
-  row per (kind, key), as JSON payloads for the bare-`/play` buttons;
-  `search_cache` holds the raw pool with a 7-day TTL. Schema and legacy cleanup live in `init_db()`, called once from
+  plays per query for recency exclusion; `recent_searches` keeps the last 8
+  searches, one row per (kind, key), each holding the `_choices` dict its
+  bare-`/play` button replays; `search_cache` holds the raw pool with a 7-day TTL. Schema and legacy
+  cleanup live in `init_db()`, called once from
   `bot.main()`, so `_connect()` stays free of DDL. Query lookups use `IS ?` so a
   `NULL` query compares correctly.
