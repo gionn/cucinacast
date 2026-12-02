@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from telegram import ReplyKeyboardMarkup
 from telegram.error import Conflict
 
 import bot
@@ -242,8 +243,8 @@ def _navidrome_result(albums=(), songs=()):
     return {"albums": list(albums), "songs": list(songs)}
 
 
-def _album(id="a1", name="Discovery", artist="Daft Punk"):
-    return {"id": id, "name": name, "artist": artist}
+def _album(id="a1", name="Discovery", artist="Daft Punk", song_count=14, year=2001):
+    return {"id": id, "name": name, "artist": artist, "song_count": song_count, "year": year}
 
 
 def _song(id="s1", title="One More Time", artist="Daft Punk", album="Discovery"):
@@ -293,7 +294,7 @@ def test_do_play_offers_albums_and_songs_from_navidrome(monkeypatch):
     assert "Found on Navidrome" in reply.args[0]
     rows = reply.kwargs["reply_markup"].inline_keyboard
     assert [row[0].text for row in rows] == [
-        "Discovery — Daft Punk",
+        "💿 Discovery — Daft Punk (14 tracks, 2001)",
         "♪ One More Time — Daft Punk",
         "Search YouTube",
     ]
@@ -404,8 +405,10 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
     token = bot._remember_choice({"kind": "song", "song": _song(), "query": "daft punk"})
     update = _callback_update(data=f"choice:{token}")
     context = _context()
-    entry = {"id": "s1", "title": "One More Time", "url": "http://nav/1"}
-    monkeypatch.setattr(bot.navidrome, "song_entry", lambda song_id: entry)
+    entries = [{"id": "s1", "title": "One More Time"}, {"id": "s0", "title": "Intro"}]
+    song_queue = Mock(return_value=entries)
+    monkeypatch.setattr(bot.navidrome, "song_queue", song_queue)
+    monkeypatch.setattr(bot.navidrome, "song_entry", Mock(side_effect=AssertionError))
     cover = Mock(return_value=b"jpeg")
     monkeypatch.setattr(bot.navidrome, "cover_art", cover)
     play_mock = Mock(return_value=Track("One More Time", None, "a1"))
@@ -413,7 +416,8 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
 
     _run(bot._on_choice(update, context))
 
-    play_mock.assert_called_once_with([entry], "One More Time")
+    song_queue.assert_called_once_with("s1", "a1")
+    play_mock.assert_called_once_with(entries, "One More Time")
     cover.assert_called_once_with("a1")
     sent = update.callback_query.message.reply_photo.await_args.kwargs
     assert sent["photo"] == b"jpeg"
@@ -475,13 +479,13 @@ def test_nowplaying_omits_a_hidden_url(monkeypatch):
     update.message.reply_text.assert_awaited_once_with("Now playing (PLAYING): Track")
 
 
-def test_skip_omits_a_hidden_url(monkeypatch):
+def test_next_track_omits_a_hidden_url(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
     monkeypatch.setattr(bot.player, "skip", lambda: Track("Track", None, None))
     update = _update()
     context = _context()
 
-    _run(bot.skip(update, context))
+    _run(bot.next_track(update, context))
 
     update.message.reply_text.assert_awaited_once_with("Now playing: Track")
 
@@ -503,13 +507,87 @@ def test_nowplaying_sends_the_album_cover(monkeypatch):
     update.message.reply_text.assert_not_awaited()
 
 
-def test_skip_sends_the_album_cover(monkeypatch):
+def test_next_track_sends_the_album_cover(monkeypatch):
     monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
     monkeypatch.setattr(bot.player, "skip", lambda: Track("Track", None, "a1"))
     monkeypatch.setattr(bot.navidrome, "cover_art", lambda album_id: b"jpeg")
     update = _update()
     update.message.reply_photo = AsyncMock()
 
-    _run(bot.skip(update, _context()))
+    _run(bot.next_track(update, _context()))
 
     update.message.reply_photo.assert_awaited_once_with(photo=b"jpeg", caption="Now playing: Track")
+
+
+@pytest.mark.parametrize(
+    ("song_count", "year", "expected"),
+    [
+        (1, 2001, "💿 Discovery — Daft Punk (1 track, 2001)"),
+        (None, 2001, "💿 Discovery — Daft Punk (2001)"),
+        (14, None, "💿 Discovery — Daft Punk (14 tracks)"),
+        (None, None, "💿 Discovery — Daft Punk"),
+    ],
+)
+def test_album_button_label_shows_the_known_details(song_count, year, expected):
+    assert bot._album_button_label(_album(song_count=song_count, year=year)) == expected
+
+
+def _keyboard_labels(markup):
+    return [button.text for row in markup.keyboard for button in row]
+
+
+def test_route_text_runs_the_menu_button_instead_of_searching(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    do_play_mock = AsyncMock()
+    monkeypatch.setattr(bot, "_do_play", do_play_mock)
+    monkeypatch.setattr(bot.player, "skip", lambda: Track("Track", None, None))
+    update = _update(text="⏭ Next")
+
+    _run(bot._route_text(update, _context()))
+
+    do_play_mock.assert_not_awaited()
+    update.message.reply_text.assert_awaited_once_with("Now playing: Track")
+
+
+def test_route_text_menu_play_replaces_a_pending_announce(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    do_announce_mock = AsyncMock()
+    monkeypatch.setattr(bot, "_do_announce", do_announce_mock)
+    update = _update(user_id=5, text="▶️ Play")
+    bot._awaiting_announce_text.add(5)
+
+    _run(bot._route_text(update, SimpleNamespace(args=None)))
+
+    do_announce_mock.assert_not_awaited()
+    update.message.reply_text.assert_awaited_once_with("What do you want to play?")
+    assert bot._awaiting_play_text == {5}
+    assert bot._awaiting_announce_text == set()
+
+
+def test_route_text_denies_a_menu_button_to_a_disallowed_user(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: False)
+    monkeypatch.setattr(bot, "_deny", AsyncMock())
+    stop_mock = Mock()
+    monkeypatch.setattr(bot.player, "stop", stop_mock)
+
+    _run(bot._route_text(_update(text="⏹ Stop"), _context()))
+
+    stop_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", ["start", "menu"])
+def test_shows_the_menu_keyboard(monkeypatch, handler):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    update = _update()
+
+    _run(getattr(bot, handler)(update, _context()))
+
+    markup = update.message.reply_text.call_args.kwargs["reply_markup"]
+    assert isinstance(markup, ReplyKeyboardMarkup)
+    assert _keyboard_labels(markup) == [
+        "▶️ Play",
+        "📢 Announce",
+        "🎵 Now playing",
+        "⏭ Next",
+        "⏹ Stop",
+    ]

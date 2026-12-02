@@ -114,8 +114,8 @@ service first when you also trigger `/announce`, since both write
     all set. Uses token auth (a fresh salt per URL) and a short timeout, so a
     stopped server costs at most `NAVIDROME_TIMEOUT` before the YouTube fallback.
   - `search` queries `/rest/search3` for albums and songs, then adds the parent
-    albums of song matches, deduped by album id. `album_entries` and `song_entry`
-    return queue entries with the stream URL, content type and cover art, which the
+    albums of song matches, deduped by album id. `song_queue` rotates the song's
+    album to start at the song. `album_entries` and `song_entry` return queue entries with the stream URL, content type and cover art, which the
     Nest Mini fetches directly. All failures become `NavidromeUnavailable`.
 - `bot.py` — Telegram wiring only. Handler bodies call into `player`,
   `synthesize_and_serve` and `serve_sound` through `asyncio.to_thread`, because
@@ -128,6 +128,9 @@ service first when you also trigger `/announce`, since both write
   - Bare `/play` and `/announce` fall back to a two-step prompt: the user id goes
     into `_awaiting_play_text`/`_awaiting_announce_text`, and `_route_text` (the
     catch-all text handler) consumes the next message before defaulting to `/play`.
+  - The reply-keyboard menu (`MENU_BUTTONS`, shown by `/start` and `/menu`) sends
+    its label as plain text, so `_route_text` dispatches exact labels to their
+    command handlers before the pending-prompt and default-`/play` branches.
   - Access: `OWNER_USER_ID` is always allowed and is DMed about denied attempts;
     an empty `ALLOWED_USER_IDS` opens the bot to everyone.
   - `post_init` starts `motion.run_forever` with plain `asyncio.create_task` (it

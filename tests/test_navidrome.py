@@ -89,7 +89,15 @@ def test_search_returns_album_and_song_matches(configured, monkeypatch):
         calls.append((method, params))
         return {
             "searchResult3": {
-                "album": [{"id": "a1", "name": "Album One", "artist": "Artist"}],
+                "album": [
+                    {
+                        "id": "a1",
+                        "name": "Album One",
+                        "artist": "Artist",
+                        "songCount": 12,
+                        "year": 2001,
+                    }
+                ],
                 "song": [
                     {
                         "id": "s1",
@@ -106,6 +114,7 @@ def test_search_returns_album_and_song_matches(configured, monkeypatch):
                         "album": "Album Two",
                         "albumId": "a2",
                         "suffix": "flac",
+                        "year": 1999,
                     },
                 ],
             }
@@ -120,10 +129,14 @@ def test_search_returns_album_and_song_matches(configured, monkeypatch):
     assert calls[0][1]["albumCount"] == navidrome.ALBUM_LIMIT
     assert calls[0][1]["songCount"] == navidrome.SONG_LIMIT
     assert [album["id"] for album in result["albums"]] == ["a1", "a2"]
+    assert result["albums"][0]["song_count"] == 12
+    assert result["albums"][0]["year"] == 2001
     assert result["albums"][1] == {
         "id": "a2",
         "name": "Album Two",
         "artist": "Other Artist",
+        "song_count": None,
+        "year": 1999,
     }
     assert [song["id"] for song in result["songs"]] == ["s1", "s2"]
 
@@ -327,6 +340,7 @@ def test_search_tracks_are_normalised(configured, monkeypatch):
             "artist": "Artist",
             "album_id": "a1",
             "album": "",
+            "year": None,
         }
     ]
 
@@ -471,7 +485,13 @@ def test_search_turns_numeric_names_into_text(configured, monkeypatch):
 
     result = navidrome.search("query")
 
-    assert result["albums"][0] == {"id": "a1", "name": "1999", "artist": "42"}
+    assert result["albums"][0] == {
+        "id": "a1",
+        "name": "1999",
+        "artist": "42",
+        "song_count": None,
+        "year": None,
+    }
     assert result["albums"][1]["name"] == "1984"
     assert result["songs"][0]["title"] == "2112"
 
@@ -484,3 +504,73 @@ def test_album_entries_turn_a_numeric_album_name_into_text(configured, monkeypat
     )
 
     assert navidrome.album_entries("a1")["name"] == "1999"
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, "", "abc", "12", True])
+def test_search_drops_a_missing_or_invalid_count_and_year(configured, monkeypatch, value):
+    monkeypatch.setattr(
+        navidrome,
+        "_request",
+        lambda method, params: {
+            "searchResult3": {
+                "album": [{"id": "a1", "name": "A", "songCount": value, "year": value}]
+            }
+        },
+    )
+
+    album = navidrome.search("query")["albums"][0]
+
+    assert album["song_count"] is None
+    assert album["year"] is None
+
+
+def _fake_album_and_song(calls, album_songs):
+    def fake_request(method, params):
+        calls.append(method)
+        if method == "getAlbum":
+            return {"album": {"id": "a1", "name": "Album", "song": album_songs}}
+        return {"song": {"id": params["id"], "title": "Lone", "albumId": "a1"}}
+
+    return fake_request
+
+
+def test_song_queue_starts_at_the_song_and_wraps_round_the_album(configured, monkeypatch):
+    calls = []
+    songs = [{"id": sid, "title": sid} for sid in ("s1", "s2", "s3")]
+    monkeypatch.setattr(navidrome, "_request", _fake_album_and_song(calls, songs))
+
+    entries = navidrome.song_queue("s2", "a1")
+
+    assert [entry["id"] for entry in entries] == ["s2", "s3", "s1"]
+    assert calls == ["getAlbum"]
+
+
+def test_song_queue_plays_the_song_alone_when_the_album_lacks_it(configured, monkeypatch):
+    calls = []
+    songs = [{"id": "s1", "title": "s1"}]
+    monkeypatch.setattr(navidrome, "_request", _fake_album_and_song(calls, songs))
+
+    entries = navidrome.song_queue("s9", "a1")
+
+    assert [entry["id"] for entry in entries] == ["s9"]
+    assert calls == ["getAlbum", "getSong"]
+
+
+def test_song_queue_plays_the_song_alone_without_an_album(configured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(navidrome, "_request", _fake_album_and_song(calls, []))
+
+    entries = navidrome.song_queue("s9", "")
+
+    assert [entry["id"] for entry in entries] == ["s9"]
+    assert calls == ["getSong"]
+
+
+def test_song_queue_plays_the_song_alone_when_the_album_is_empty(configured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(navidrome, "_request", _fake_album_and_song(calls, []))
+
+    entries = navidrome.song_queue("s9", "a1")
+
+    assert [entry["id"] for entry in entries] == ["s9"]
+    assert calls == ["getAlbum", "getSong"]
