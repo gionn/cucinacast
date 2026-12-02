@@ -243,8 +243,8 @@ def _navidrome_result(albums=(), songs=()):
     return {"albums": list(albums), "songs": list(songs)}
 
 
-def _album(id="a1", name="Discovery", artist="Daft Punk"):
-    return {"id": id, "name": name, "artist": artist}
+def _album(id="a1", name="Discovery", artist="Daft Punk", song_count=14, year=2001):
+    return {"id": id, "name": name, "artist": artist, "song_count": song_count, "year": year}
 
 
 def _song(id="s1", title="One More Time", artist="Daft Punk", album="Discovery"):
@@ -294,7 +294,7 @@ def test_do_play_offers_albums_and_songs_from_navidrome(monkeypatch):
     assert "Found on Navidrome" in reply.args[0]
     rows = reply.kwargs["reply_markup"].inline_keyboard
     assert [row[0].text for row in rows] == [
-        "Discovery — Daft Punk",
+        "💿 Discovery — Daft Punk (14 tracks, 2001)",
         "♪ One More Time — Daft Punk",
         "Search YouTube",
     ]
@@ -405,8 +405,10 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
     token = bot._remember_choice({"kind": "song", "song": _song(), "query": "daft punk"})
     update = _callback_update(data=f"choice:{token}")
     context = _context()
-    entry = {"id": "s1", "title": "One More Time", "url": "http://nav/1"}
-    monkeypatch.setattr(bot.navidrome, "song_entry", lambda song_id: entry)
+    entries = [{"id": "s1", "title": "One More Time"}, {"id": "s0", "title": "Intro"}]
+    song_queue = Mock(return_value=entries)
+    monkeypatch.setattr(bot.navidrome, "song_queue", song_queue)
+    monkeypatch.setattr(bot.navidrome, "song_entry", Mock(side_effect=AssertionError))
     cover = Mock(return_value=b"jpeg")
     monkeypatch.setattr(bot.navidrome, "cover_art", cover)
     play_mock = Mock(return_value=Track("One More Time", None, "a1"))
@@ -414,7 +416,8 @@ def test_on_choice_plays_the_selected_song(monkeypatch):
 
     _run(bot._on_choice(update, context))
 
-    play_mock.assert_called_once_with([entry], "One More Time")
+    song_queue.assert_called_once_with("s1", "a1")
+    play_mock.assert_called_once_with(entries, "One More Time")
     cover.assert_called_once_with("a1")
     sent = update.callback_query.message.reply_photo.await_args.kwargs
     assert sent["photo"] == b"jpeg"
@@ -514,6 +517,19 @@ def test_next_track_sends_the_album_cover(monkeypatch):
     _run(bot.next_track(update, _context()))
 
     update.message.reply_photo.assert_awaited_once_with(photo=b"jpeg", caption="Now playing: Track")
+
+
+@pytest.mark.parametrize(
+    ("song_count", "year", "expected"),
+    [
+        (1, 2001, "💿 Discovery — Daft Punk (1 track, 2001)"),
+        (None, 2001, "💿 Discovery — Daft Punk (2001)"),
+        (14, None, "💿 Discovery — Daft Punk (14 tracks)"),
+        (None, None, "💿 Discovery — Daft Punk"),
+    ],
+)
+def test_album_button_label_shows_the_known_details(song_count, year, expected):
+    assert bot._album_button_label(_album(song_count=song_count, year=year)) == expected
 
 
 def _keyboard_labels(markup):
