@@ -1088,12 +1088,11 @@ def test_resume_after_announcement_when_device_reports_idle():
     assert player._announcing_content_id is None
 
 
+_NAVIDROME_STREAM = "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt"
 _NAVIDROME_ENTRY = {
     "id": "s1",
     "title": "One More Time",
-    "url": "http://navidrome/rest/stream.view?id=s1&u=me&t=secrettoken&s=salt",
     "content_type": "audio/mpeg",
-    "thumb": "http://navidrome/rest/getCoverArt.view?id=a1",
     "cast_metadata": {
         "metadataType": 3,
         "title": "One More Time",
@@ -1126,12 +1125,12 @@ def test_play_entries_plays_a_direct_url_without_yt_dlp(monkeypatch):
     assert player.query is None
     assert player.queue == entries
     assert player.index == 0
-    assert player._current_content_id == entries[0]["url"]
+    assert player._current_content_id == "http://nav/s1"
     device.controller.play_media_url.assert_called_once_with(
-        entries[0]["url"],
+        "http://nav/s1",
         title="One More Time",
         content_type="audio/mpeg",
-        thumb=entries[0]["thumb"],
+        thumb="http://nav/art/a1",
         stream_type="BUFFERED",
         current_time=None,
         media_info={"metadata": _NAVIDROME_ENTRY["cast_metadata"]},
@@ -1166,10 +1165,10 @@ def test_try_play_locked_clears_the_queue_at_the_end_of_a_navidrome_album():
 
 def test_finished_navidrome_track_at_the_end_clears_the_queue():
     player = _navidrome_player()
-    player._current_content_id = _NAVIDROME_ENTRY["url"]
+    player._current_content_id = _NAVIDROME_STREAM
 
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
 
     assert player.queue == []
@@ -1256,14 +1255,14 @@ def test_content_id_logs_hide_stream_credentials(caplog):
     caplog.set_level(logging.INFO, logger="castyt")
 
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
     player._announcing_content_id = "http://host/announce.mp3?t=first"
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="FINISHED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="FINISHED")
     )
     player.new_media_status(
-        _media_status(content_id=_NAVIDROME_ENTRY["url"], state="IDLE", idle_reason="CANCELLED")
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="CANCELLED")
     )
 
     assert "navidrome/rest/stream.view" in caplog.text
@@ -1283,13 +1282,24 @@ def test_skip_reports_the_album_of_the_next_track(monkeypatch):
 
 
 def _nav_entry(id):
-    return {"id": id, "title": id.upper(), "url": f"http://nav/{id}", "content_type": "audio/mpeg"}
+    return {"id": id, "title": id.upper(), "content_type": "audio/mpeg"}
 
 
 def _device_reporting(**info):
     device = _FakeDevice()
     device.controller.info = info
     return device
+
+
+def _restored_player(monkeypatch, saved_content_id="http://nav/a", **info):
+    """A player with a saved two-track queue to restore, the speaker reporting `info`."""
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, saved_content_id)
+    device = _device_reporting(**info)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+    return player, device, start_polling
 
 
 def test_playing_saves_the_queue_and_stop_clears_it(monkeypatch):
@@ -1303,7 +1313,7 @@ def test_playing_saves_the_queue_and_stop_clears_it(monkeypatch):
 
     assert storage.load_queue() == {
         "query": None,
-        "entries": [{key: e[key] for key in ("id", "title", "content_type")} for e in entries],
+        "entries": entries,
         "index": 1,
         "content_hash": storage.content_hash("http://nav/b"),
     }
@@ -1323,12 +1333,9 @@ def test_restore_without_a_saved_queue_does_not_connect(monkeypatch):
 
 
 def test_restore_reattaches_to_the_track_still_playing(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="PLAYING", content_id="http://nav/a", current_time=30)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    start_polling = Mock()
-    monkeypatch.setattr(player, "_start_polling", start_polling)
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="PLAYING", content_id="http://nav/a", current_time=30
+    )
 
     player.restore()
 
@@ -1339,11 +1346,9 @@ def test_restore_reattaches_to_the_track_still_playing(monkeypatch):
 
 
 def test_restore_keeps_the_queue_quiet_when_the_speaker_is_idle(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="IDLE", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    monkeypatch.setattr(player, "_start_polling", Mock())
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
 
     player.restore()
 
@@ -1424,14 +1429,11 @@ def test_restore_waits_for_the_first_media_status(monkeypatch):
 
 
 def test_restore_stops_waiting_for_a_status_that_never_comes(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="UNKNOWN", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
     monkeypatch.setattr(castyt, "RESTORE_STATUS_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(castyt, "RESTORE_STATUS_POLL_SECONDS", 0.01)
-    player = castyt.Player()
-    start_polling = Mock()
-    monkeypatch.setattr(player, "_start_polling", start_polling)
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="UNKNOWN", content_id=None
+    )
 
     player.restore()
 
@@ -1474,12 +1476,9 @@ def test_a_database_failure_does_not_skip_a_playing_track(monkeypatch):
 
 
 def test_next_on_a_quietly_restored_queue_starts_the_heartbeat(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="IDLE", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    start_polling = Mock()
-    monkeypatch.setattr(player, "_start_polling", start_polling)
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
     player.restore()
 
     player.skip()
@@ -1488,11 +1487,9 @@ def test_next_on_a_quietly_restored_queue_starts_the_heartbeat(monkeypatch):
 
 
 def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="IDLE", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    monkeypatch.setattr(player, "_start_polling", Mock())
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
     player.restore()
     announcement = "http://host/announce.mp3?t=1"
 
@@ -1503,57 +1500,25 @@ def test_an_announcement_does_not_start_a_quietly_restored_queue(monkeypatch):
     assert played == [announcement]
 
 
-def _secret_nav_entry(id):
-    return {
-        **_nav_entry(id),
-        "url": f"http://nav/{id}?t=secrettoken",
-        "thumb": "http://nav/art/al?t=secrettoken",
-        "album_id": "al",
-    }
-
-
 def test_the_saved_queue_holds_no_stream_credentials(monkeypatch):
+    monkeypatch.setattr(navidrome, "stream_url", lambda song_id: f"http://nav/{song_id}?t=secret")
     monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
     player = castyt.Player()
     monkeypatch.setattr(player, "_start_polling", Mock())
 
-    player.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
+    player.play_entries([_nav_entry("a"), _nav_entry("b")], "album")
 
-    with sqlite3.connect(storage.DB_PATH) as conn:
+    with storage._connect() as conn:
         row = conn.execute("SELECT * FROM queue_state").fetchone()
     assert row is not None
-    assert "secrettoken" not in repr(row)
+    assert "secret" not in repr(row)
 
 
-def test_a_restored_queue_plays_with_fresh_stream_credentials(monkeypatch):
-    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
-    first = castyt.Player()
-    monkeypatch.setattr(first, "_start_polling", Mock())
-    first.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
-    device = _device_reporting(player_state="IDLE", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    monkeypatch.setattr(player, "_start_polling", Mock())
-    player.restore()
-
-    player.skip()
-
-    call = device.controller.play_media_url.call_args
-    assert call.args[0] == "http://nav/b"
-    assert call.kwargs["thumb"] == "http://nav/art/al"
-
-
-def test_restore_reattaches_to_a_secret_stream_url(monkeypatch):
-    monkeypatch.setattr(castyt, "_get_device", lambda: _FakeDevice())
-    first = castyt.Player()
-    monkeypatch.setattr(first, "_start_polling", Mock())
-    first.play_entries([_secret_nav_entry("a"), _secret_nav_entry("b")], "album")
-    playing = "http://nav/a?t=secrettoken"
-    device = _device_reporting(player_state="PLAYING", content_id=playing, current_time=5)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    start_polling = Mock()
-    monkeypatch.setattr(player, "_start_polling", start_polling)
+def test_restore_reattaches_to_a_stream_url_with_credentials(monkeypatch):
+    playing = "http://nav/a?t=secret"
+    player, _, start_polling = _restored_player(
+        monkeypatch, saved_content_id=playing, player_state="PLAYING", content_id=playing
+    )
 
     player.restore()
 
@@ -1562,11 +1527,9 @@ def test_restore_reattaches_to_a_secret_stream_url(monkeypatch):
 
 
 def test_a_finished_status_without_content_id_does_not_start_a_restored_queue(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="IDLE", content_id=None)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    monkeypatch.setattr(player, "_start_polling", Mock())
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="IDLE", content_id=None
+    )
     player.restore()
 
     player.new_media_status(_media_status(None, state="IDLE", idle_reason="FINISHED"))
@@ -1590,11 +1553,9 @@ class _ClearingLock:
 
 
 def test_restore_survives_the_queue_being_cleared_once_reattached(monkeypatch):
-    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
-    device = _device_reporting(player_state="PLAYING", content_id="http://nav/a", current_time=5)
-    monkeypatch.setattr(castyt, "_get_device", lambda: device)
-    player = castyt.Player()
-    monkeypatch.setattr(player, "_start_polling", Mock())
+    player, device, start_polling = _restored_player(
+        monkeypatch, player_state="PLAYING", content_id="http://nav/a", current_time=5
+    )
     player._lock = _ClearingLock(player)
 
     player.restore()

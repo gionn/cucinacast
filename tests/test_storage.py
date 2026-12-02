@@ -165,7 +165,7 @@ def test_cleared_queue_loads_as_nothing():
 
 
 def test_init_db_replaces_a_queue_table_that_stored_raw_content_ids():
-    with sqlite3.connect(storage.DB_PATH) as conn:
+    with storage._connect() as conn:
         conn.execute("DROP TABLE IF EXISTS queue_state")
         conn.execute(
             "CREATE TABLE queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "

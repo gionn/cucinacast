@@ -75,18 +75,19 @@ service first when you also trigger `/announce`, since both write
     when the queue empties. A queue without a query is finite: `play_entries`
     starts one for a Navidrome album or track, and it is cleared when its last
     track ends. Only queries are recorded in `plays`.
-  - Entries carrying `content_type` are played as-is (a Navidrome stream URL)
-    rather than through `StreamInfo`, since yt-dlp cannot resolve them. Their
+  - Entries carrying `content_type` are Navidrome songs. They hold ids, not URLs:
+    `_play_current_locked` builds the token-bearing stream and cover URLs at play
+    time and casts them directly, since yt-dlp cannot resolve them. Their
     `cast_metadata` goes to the receiver as music-track metadata.
   - Play methods, `skip` and `now_playing` return a `Track(title, url, album_id)`.
-    `url` is `None` for Navidrome, whose stream URLs carry an auth token;
+    `url` is `None` for Navidrome entries, which have none;
     `album_id` lets the bot upload the cover, which Telegram can't fetch.
   - The queue is saved to `queue_state` at the end of every `_play_current_locked`
     and cleared in `_clear_queue_locked`. `restore()` runs once from `post_init` in
     a background task: it reattaches when the device is still playing the saved
     content id, and otherwise keeps the queue without playing, so `skip` continues
-    it. Navidrome entries are saved without `url` and `thumb` and rebuilt from
-    their ids on restore, and the content id is saved only as a SHA-256 hash.
+    it. Entries are saved as they are; the content id is saved only as a
+    SHA-256 hash.
     `post_stop` awaits the restore task, since its thread cannot be cancelled.
   - Announce-resume state lives on `Player` (`_announcing_content_id`,
     `_interrupted_at_seconds`) and is cleared by `stop()` and by a fresh play. The
@@ -122,8 +123,9 @@ service first when you also trigger `/announce`, since both write
     stopped server costs at most `NAVIDROME_TIMEOUT` before the YouTube fallback.
   - `search` queries `/rest/search3` for albums and songs, then adds the parent
     albums of song matches, deduped by album id. `song_queue` rotates the song's
-    album to start at the song. `album_entries` and `song_entry` return queue entries with the stream URL, content type and cover art, which the
-    Nest Mini fetches directly. All failures become `NavidromeUnavailable`.
+    album to start at the song. `album_entries` and `song_entry` return queue entries with ids,
+    content type and metadata; `stream_url` and `cover_url` build the URLs the
+    Nest Mini fetches, each with a fresh token. All failures become `NavidromeUnavailable`.
 - `bot.py` — Telegram wiring only. Handler bodies call into `player`,
   `synthesize_and_serve` and `serve_sound` through `asyncio.to_thread`, because
   catt/zeroconf discovery blocks and would stall the event loop.

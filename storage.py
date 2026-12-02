@@ -33,7 +33,7 @@ def init_db():
             conn.execute("DROP TABLE queue_state")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS queue_state (id INTEGER PRIMARY KEY CHECK (id = 1), "
-            "query TEXT, entries TEXT, idx INTEGER, content_hash TEXT, saved_at REAL)"
+            "query TEXT, entries TEXT, idx INTEGER, content_hash TEXT)"
         )
         conn.execute("DROP TABLE IF EXISTS devices")  # legacy Bluetooth-presence table
         # No valid row has a NULL query; drop any that remain.
@@ -101,8 +101,8 @@ def save_queue(query, entries, index, content_id):
     with _connect() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO queue_state "
-            "(id, query, entries, idx, content_hash, saved_at) VALUES (1, ?, ?, ?, ?, ?)",
-            (query, json.dumps(entries), index, content_hash(content_id), time.time()),
+            "(id, query, entries, idx, content_hash) VALUES (1, ?, ?, ?, ?)",
+            (query, json.dumps(entries), index, content_hash(content_id)),
         )
 
 

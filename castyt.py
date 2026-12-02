@@ -73,9 +73,7 @@ _MediaStatus = namedtuple("_MediaStatus", "player_state idle_reason content_id")
 
 
 def _track(entry):
-    # Navidrome stream URLs carry an auth token, so they stay out of chat.
-    url = None if entry.get("content_type") else entry["url"]
-    return Track(entry["title"], url, entry.get("album_id"))
+    return Track(entry["title"], entry.get("url"), entry.get("album_id"))
 
 
 def _loggable(content_id):
@@ -165,24 +163,6 @@ def search_youtube(query, count=SEARCH_RESULT_COUNT, exclude_ids=frozenset()):
         }
         for e in top
     ]
-
-
-def _storable(entry):
-    """Navidrome URLs carry an auth token, so they are rebuilt from ids on restore."""
-    if not entry.get("content_type"):
-        return entry
-    return {key: value for key, value in entry.items() if key not in ("url", "thumb")}
-
-
-def _restored(entry):
-    if not entry.get("content_type"):
-        return entry
-    album_id = entry.get("album_id")
-    return {
-        **entry,
-        "url": navidrome.stream_url(entry["id"]),
-        "thumb": navidrome.cover_url(album_id) if album_id else None,
-    }
 
 
 def _persist(save, *args):
@@ -431,11 +411,12 @@ class Player:
         if entry.get("content_type"):
             # A Navidrome stream is already a plain audio URL; resolving it
             # through yt-dlp would fail.
-            url = entry["url"]
+            url = navidrome.stream_url(entry["id"])
+            album_id = entry.get("album_id")
             media = {
                 "title": entry["title"],
                 "content_type": entry["content_type"],
-                "thumb": entry.get("thumb"),
+                "thumb": navidrome.cover_url(album_id) if album_id else None,
                 "stream_type": "BUFFERED",
             }
             if "cast_metadata" in entry:
@@ -458,7 +439,7 @@ class Player:
         _persist(
             storage.save_queue,
             self.query,
-            [_storable(entry) for entry in self.queue],
+            self.queue,
             self.index,
             url,
         )
@@ -613,7 +594,7 @@ class Player:
             if saved is None:
                 return None
             self.query = saved["query"]
-            self.queue = [_restored(entry) for entry in saved["entries"]]
+            self.queue = saved["entries"]
             self.index = saved["index"]
             try:
                 info = self._first_media_info(self._ensure_device())
