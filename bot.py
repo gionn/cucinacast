@@ -131,7 +131,14 @@ async def play(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = " ".join(context.args) if context.args else None
     if not query:
         _awaiting_play_text.add(user_id)
-        await update.message.reply_text("What do you want to play?")
+        searches = await _recall_searches()
+        if searches:
+            await update.message.reply_text(
+                "What do you want to play? Pick a recent one or type a search:",
+                reply_markup=_recent_keyboard(searches),
+            )
+        else:
+            await update.message.reply_text("What do you want to play?")
         return
 
     await _do_play(update, context, query)
@@ -166,6 +173,10 @@ def _song_label(song):
     return _label(song.get("title") or "Unknown track", song.get("artist"))
 
 
+def _song_button_label(song):
+    return f"♪ {_song_label(song)}"
+
+
 def _playing_text(track, state=None):
     suffix = f" ({state})" if state else ""
     text = f"Now playing{suffix}: {track.title}"
@@ -192,10 +203,37 @@ def _choice_keyboard(query, found):
         for album in found["albums"]
     ]
     rows += [
-        _button(f"♪ {_song_label(song)}", {"kind": "song", "song": song}) for song in found["songs"]
+        _button(_song_button_label(song), {"kind": "song", "song": song}) for song in found["songs"]
     ]
     rows.append(_button("Search YouTube", {"kind": "youtube", "query": query}))
     return InlineKeyboardMarkup(rows)
+
+
+def _recent_label(choice):
+    if choice["kind"] == "album":
+        return _album_button_label(choice["album"])
+    if choice["kind"] == "song":
+        return _song_button_label(choice["song"])
+    return _shorten(f"▶ {choice['query']}")
+
+
+def _recent_keyboard(choices):
+    return InlineKeyboardMarkup([_button(_recent_label(choice), choice) for choice in choices])
+
+
+async def _recall_searches():
+    try:
+        return await asyncio.to_thread(storage.recent_searches)
+    except Exception:
+        logger.exception("Failed to read recent searches")
+        return []
+
+
+async def _remember_search(key, choice):
+    try:
+        await asyncio.to_thread(storage.record_search, choice["kind"], key, choice)
+    except Exception:
+        logger.exception("Failed to remember %s %r as a recent search", choice["kind"], key)
 
 
 async def _do_play(update: Update, context: ContextTypes.DEFAULT_TYPE, query: str) -> None:
@@ -226,6 +264,7 @@ async def _play_youtube(say, query):
         await say(f"Couldn't play that: {exc}")
         return
     await say(_playing_text(track))
+    await _remember_search(query, {"kind": "youtube", "query": query})
 
 
 async def _deny_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -279,6 +318,7 @@ async def _play_album_choice(callback, album):
     await _say_with_cover(
         callback, f"Now playing album: {_album_label(selected)}\n{track.title}", track
     )
+    await _remember_search(album["id"], {"kind": "album", "album": album})
 
 
 async def _play_song_choice(callback, song):
@@ -291,6 +331,7 @@ async def _play_song_choice(callback, song):
         await callback.edit_message_text(f"Couldn't play that: {exc}")
         return
     await _say_with_cover(callback, _playing_text(track), track)
+    await _remember_search(song["id"], {"kind": "song", "song": song})
 
 
 async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -306,6 +347,7 @@ async def _on_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await callback.answer("That selection expired. Send /play again.", show_alert=True)
         return
     await callback.answer()
+    _awaiting_play_text.discard(update.effective_user.id)
 
     if choice["kind"] == "youtube":
         await _play_youtube_choice(callback, choice["query"])
