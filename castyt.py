@@ -578,5 +578,27 @@ class Player:
             self._track_started_at = time.monotonic() - (info.get("current_time") or 0)
             return True
 
+    def volume(self):
+        """The speaker volume, 0-100."""
+        with self._lock:
+            return self._volume_locked()
+
+    def set_volume(self, percent):
+        with self._lock:
+            return self._apply_volume_locked(percent)
+
+    def change_volume(self, delta):
+        with self._lock:
+            return self._apply_volume_locked(self._volume_locked() + delta)
+
+    def _volume_locked(self):
+        return round(self._ensure_device()._cast.status.volume_level * 100)
+
+    def _apply_volume_locked(self, percent):
+        level = max(0, min(100, percent))
+        # The status update lags, so report the level we set rather than re-read it.
+        self._ensure_device().volume(level / 100)
+        return level
+
 
 player = Player()

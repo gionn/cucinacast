@@ -1350,3 +1350,41 @@ def test_restore_keeps_the_queue_when_the_speaker_is_unreachable(monkeypatch):
     assert player.query == "daft punk"
     assert [entry["id"] for entry in player.queue] == ["a", "b"]
     assert player.index == 0
+
+
+def _player_at_volume(monkeypatch, level):
+    fake_device = _FakeDevice()
+    fake_device.volume = Mock()
+    fake_device._cast.status = SimpleNamespace(volume_level=level)
+    monkeypatch.setattr(castyt, "_get_device", lambda: fake_device)
+    return castyt.Player(), fake_device
+
+
+def test_volume_reads_the_device_level_as_a_percentage(monkeypatch):
+    player, _ = _player_at_volume(monkeypatch, 0.42)
+
+    assert player.volume() == 42
+
+
+def test_set_volume_sets_the_device_level(monkeypatch):
+    player, device = _player_at_volume(monkeypatch, 0.5)
+
+    assert player.set_volume(30) == 30
+    device.volume.assert_called_once_with(0.3)
+
+
+@pytest.mark.parametrize(
+    ("level", "delta", "expected"), [(0.95, 10, 100), (0.05, -10, 0), (0.4, 10, 50)]
+)
+def test_change_volume_clamps_to_the_valid_range(monkeypatch, level, delta, expected):
+    player, device = _player_at_volume(monkeypatch, level)
+
+    assert player.change_volume(delta) == expected
+    device.volume.assert_called_once_with(expected / 100)
+
+
+def test_set_volume_clamps_out_of_range_levels(monkeypatch):
+    player, device = _player_at_volume(monkeypatch, 0.5)
+
+    assert player.set_volume(150) == 100
+    device.volume.assert_called_once_with(1.0)

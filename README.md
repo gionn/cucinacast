@@ -164,6 +164,8 @@ Nest Mini.
 - `/nowplaying` — show the current track and its playback state.
 - `/next` — play the next queued result.
 - `/stop` — stop playback and clear the queue.
+- `/volume` — show the speaker volume with −10/+10 buttons. `/volume 30` sets it to 30%,
+  `/volume +10` or `/volume -10` changes it. Works whether or not something is playing.
 - `/menu` — show the button menu again if it was hidden.
 - `/whoami` — reply with your Telegram user id, to put in `OWNER_USER_ID` /
   `ALLOWED_USER_IDS`.
@@ -171,8 +173,8 @@ Nest Mini.
 `/start` and `/whoami` are intentionally left out of the bot's `/`-menu (only the
 casting commands show there) but still work when typed.
 
-`/start` also shows a button menu under the message box: Play, Announce, Now
-playing, Next and Stop. A tap does the same as the command; Play and Announce ask
+`/start` also shows a button menu under the message box: Play, Announce, Volume,
+Now playing, Next and Stop. A tap does the same as the command; Play and Announce ask
 for the query or text in a second message.
 
 ### Restarts
