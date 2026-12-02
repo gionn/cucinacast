@@ -1,7 +1,7 @@
 import logging
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import pytest
 from catt.error import CastError
@@ -1388,3 +1388,40 @@ def test_set_volume_clamps_out_of_range_levels(monkeypatch):
 
     assert player.set_volume(150) == 100
     device.volume.assert_called_once_with(1.0)
+
+
+def test_restore_waits_for_the_first_media_status(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _FakeDevice()
+    type(device.controller).info = PropertyMock(
+        side_effect=[
+            {"player_state": "UNKNOWN", "content_id": None},
+            {"player_state": "PLAYING", "content_id": "http://nav/a", "current_time": 30},
+        ]
+    )
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_POLL_SECONDS", 0)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+
+    player.restore()
+
+    start_polling.assert_called_once()
+    assert player._current_content_id == "http://nav/a"
+
+
+def test_restore_stops_waiting_for_a_status_that_never_comes(monkeypatch):
+    storage.save_queue(None, [_nav_entry("a"), _nav_entry("b")], 0, "http://nav/a")
+    device = _device_reporting(player_state="UNKNOWN", content_id=None)
+    monkeypatch.setattr(castyt, "_get_device", lambda: device)
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(castyt, "RESTORE_STATUS_POLL_SECONDS", 0.01)
+    player = castyt.Player()
+    start_polling = Mock()
+    monkeypatch.setattr(player, "_start_polling", start_polling)
+
+    player.restore()
+
+    start_polling.assert_not_called()
+    assert [entry["id"] for entry in player.queue] == ["a", "b"]

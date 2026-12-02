@@ -26,6 +26,8 @@ DISCOVERY_RETRIES = 3
 DISCOVERY_RETRY_DELAY_SECONDS = 3
 
 HEARTBEAT_INTERVAL_SECONDS = 60
+RESTORE_STATUS_TIMEOUT_SECONDS = 5
+RESTORE_STATUS_POLL_SECONDS = 0.2
 
 
 class DeviceUnavailable(Exception):
@@ -556,6 +558,17 @@ class Player:
             logger.info("Reattached to %r after restart", self.queue[self.index].get("title"))
             self._start_polling()
 
+    @staticmethod
+    def _first_media_info(device):
+        """The device's media info once known: a fresh connection reports UNKNOWN
+        until its first media status arrives."""
+        deadline = time.monotonic() + RESTORE_STATUS_TIMEOUT_SECONDS
+        info = device.controller.info
+        while info.get("player_state") in (None, "UNKNOWN") and time.monotonic() < deadline:
+            time.sleep(RESTORE_STATUS_POLL_SECONDS)
+            info = device.controller.info
+        return info
+
     def _restore_queue(self):
         with self._lock:
             # Loaded under the lock so a /play during discovery isn't overwritten.
@@ -566,7 +579,7 @@ class Player:
             self.queue = saved["entries"]
             self.index = saved["index"]
             try:
-                info = self._ensure_device().controller.info
+                info = self._first_media_info(self._ensure_device())
             except DeviceUnavailable:
                 logger.warning("Speaker unavailable; keeping the saved queue for later")
                 return False
