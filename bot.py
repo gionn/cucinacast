@@ -15,7 +15,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     Update,
 )
-from telegram.error import Conflict
+from telegram.error import BadRequest, Conflict
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -51,6 +51,8 @@ OWNER_USER_ID = int(os.environ["OWNER_USER_ID"])
 ANNOUNCE_MAX_LENGTH = 200
 
 CALLBACK_PREFIX = "choice:"
+VOLUME_CALLBACK_PREFIX = "volume:"
+VOLUME_STEP = 10
 MAX_PENDING_CHOICES = 50
 BUTTON_LABEL_LENGTH = 60
 
@@ -71,6 +73,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/nowplaying - show the current track\n"
         "/next - play the next track\n"
         "/stop - stop playback\n"
+        "/volume [level|+N|-N] - show or change the speaker volume\n"
         "/menu - show the buttons below\n"
         "/whoami - show your Telegram user id\n\n"
         "You can also just send a plain text message instead of /play, "
@@ -440,15 +443,97 @@ async def next_track(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await _reply_with_cover(update.message, _playing_text(track), track)
 
 
+def _volume_keyboard():
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    f"🔉 −{VOLUME_STEP}", callback_data=f"{VOLUME_CALLBACK_PREFIX}-{VOLUME_STEP}"
+                ),
+                InlineKeyboardButton(
+                    f"🔊 +{VOLUME_STEP}", callback_data=f"{VOLUME_CALLBACK_PREFIX}+{VOLUME_STEP}"
+                ),
+            ]
+        ]
+    )
+
+
+def _volume_action(args):
+    """The player call for /volume's argument, or None unless it is one number."""
+    if not args:
+        return player.volume, ()
+    if len(args) > 1:
+        return None
+    arg = args[0]
+    try:
+        value = int(arg)
+    except ValueError:
+        return None
+    if arg[0] in "+-":
+        return player.change_volume, (value,)
+    return player.set_volume, (value,)
+
+
+async def volume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed(update):
+        await _deny(update, context)
+        return
+
+    user_id = update.effective_user.id
+    _awaiting_play_text.discard(user_id)
+    _awaiting_announce_text.discard(user_id)
+
+    action = _volume_action(context.args)
+    if action is None:
+        await update.message.reply_text(
+            "Usage: /volume, /volume 30 to set a level, or /volume +10 / -10 to change it."
+        )
+        return
+
+    method, args = action
+    try:
+        level = await asyncio.to_thread(method, *args)
+    except Exception as exc:
+        logger.exception("Failed to change the volume")
+        await update.message.reply_text(f"Couldn't change the volume: {exc}")
+        return
+
+    await update.message.reply_text(f"Volume: {level}%", reply_markup=_volume_keyboard())
+
+
+async def _on_volume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _is_allowed(update):
+        await _deny_callback(update, context)
+        return
+
+    callback = update.callback_query
+    delta = int(callback.data.partition(VOLUME_CALLBACK_PREFIX)[2])
+    try:
+        level = await asyncio.to_thread(player.change_volume, delta)
+    except Exception as exc:
+        logger.exception("Failed to change the volume")
+        await callback.answer(f"Couldn't change the volume: {exc}", show_alert=True)
+        return
+    await callback.answer()
+
+    try:
+        await callback.edit_message_text(f"Volume: {level}%", reply_markup=_volume_keyboard())
+    except BadRequest as exc:
+        # At 0% or 100% the text is unchanged, and Telegram refuses a no-op edit.
+        if "not modified" not in str(exc):
+            raise
+
+
 # Button taps arrive as plain text, so _route_text matches these labels first.
 MENU_BUTTONS = {
     "▶️ Play": play,
     "📢 Announce": announce,
+    "🔊 Volume": volume,
     "🎵 Now playing": nowplaying,
     "⏭ Next": next_track,
     "⏹ Stop": stop,
 }
-MENU_LAYOUT = [["▶️ Play", "📢 Announce"], ["🎵 Now playing", "⏭ Next", "⏹ Stop"]]
+MENU_LAYOUT = [["▶️ Play", "📢 Announce", "🔊 Volume"], ["🎵 Now playing", "⏭ Next", "⏹ Stop"]]
 
 
 conflict_detected = False
@@ -498,6 +583,7 @@ async def post_init(app: Application) -> None:
             BotCommand("nowplaying", "Show the current track"),
             BotCommand("next", "Play the next track"),
             BotCommand("stop", "Stop playback"),
+            BotCommand("volume", "Show or set the speaker volume"),
             BotCommand("menu", "Show the button menu"),
         ]
     )
@@ -534,9 +620,11 @@ def main() -> None:
     app.add_handler(CommandHandler("nowplaying", nowplaying))
     app.add_handler(CommandHandler("next", next_track))
     app.add_handler(CommandHandler("stop", stop))
+    app.add_handler(CommandHandler("volume", volume))
     app.add_handler(CommandHandler("menu", menu))
     app.add_handler(CommandHandler("whoami", whoami))
     app.add_handler(CallbackQueryHandler(_on_choice, pattern=f"^{CALLBACK_PREFIX}"))
+    app.add_handler(CallbackQueryHandler(_on_volume, pattern=f"^{VOLUME_CALLBACK_PREFIX}"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, _route_text))
     app.add_error_handler(error_handler)
     app.run_polling()

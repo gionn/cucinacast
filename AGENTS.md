@@ -131,6 +131,8 @@ service first when you also trigger `/announce`, since both write
   - The reply-keyboard menu (`MENU_BUTTONS`, shown by `/start` and `/menu`) sends
     its label as plain text, so `_route_text` dispatches exact labels to their
     command handlers before the pending-prompt and default-`/play` branches.
+  - Volume buttons carry their delta in the callback data (`volume:+10`), not a
+    `_choices` token, so they keep working on old messages.
   - Access: `OWNER_USER_ID` is always allowed and is DMed about denied attempts;
     an empty `ALLOWED_USER_IDS` opens the bot to everyone.
   - `post_init` starts `motion.run_forever` with plain `asyncio.create_task` (it

@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telegram import ReplyKeyboardMarkup
-from telegram.error import Conflict
+from telegram.error import BadRequest, Conflict
 
 import bot
-from castyt import Track
+from castyt import DeviceUnavailable, Track
 
 
 @pytest.fixture(autouse=True)
@@ -587,7 +587,120 @@ def test_shows_the_menu_keyboard(monkeypatch, handler):
     assert _keyboard_labels(markup) == [
         "▶️ Play",
         "📢 Announce",
+        "🔊 Volume",
         "🎵 Now playing",
         "⏭ Next",
         "⏹ Stop",
     ]
+
+
+def _inline_labels(markup):
+    return [button.text for row in markup.inline_keyboard for button in row]
+
+
+def _inline_data(markup):
+    return [button.callback_data for row in markup.inline_keyboard for button in row]
+
+
+def test_volume_shows_the_level_with_step_buttons(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(bot.player, "volume", lambda: 40)
+    update = _update()
+
+    _run(bot.volume(update, _context()))
+
+    reply = update.message.reply_text.await_args
+    assert reply.args[0] == "Volume: 40%"
+    assert _inline_labels(reply.kwargs["reply_markup"]) == ["🔉 −10", "🔊 +10"]
+    assert _inline_data(reply.kwargs["reply_markup"]) == ["volume:-10", "volume:+10"]
+
+
+@pytest.mark.parametrize(
+    ("arg", "method", "value"),
+    [("30", "set_volume", 30), ("-10", "change_volume", -10), ("+10", "change_volume", 10)],
+)
+def test_volume_applies_the_argument(monkeypatch, arg, method, value):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    call = Mock(return_value=55)
+    monkeypatch.setattr(bot.player, method, call)
+    update = _update()
+
+    _run(bot.volume(update, _context(args=[arg])))
+
+    call.assert_called_once_with(value)
+    assert update.message.reply_text.await_args.args[0] == "Volume: 55%"
+
+
+@pytest.mark.parametrize("args", [["loud"], ["30", "rubbish"]])
+def test_volume_rejects_an_invalid_argument(monkeypatch, args):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    set_volume = Mock()
+    monkeypatch.setattr(bot.player, "set_volume", set_volume)
+    update = _update()
+
+    _run(bot.volume(update, _context(args=args)))
+
+    set_volume.assert_not_called()
+    assert "Usage" in update.message.reply_text.await_args.args[0]
+
+
+def test_volume_reports_an_unreachable_speaker(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(
+        bot.player, "volume", Mock(side_effect=DeviceUnavailable("speaker offline"))
+    )
+    update = _update()
+
+    _run(bot.volume(update, _context()))
+
+    update.message.reply_text.assert_awaited_once_with(
+        "Couldn't change the volume: speaker offline"
+    )
+
+
+def test_volume_menu_button_shows_the_level(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(bot.player, "volume", lambda: 40)
+    update = _update(text="🔊 Volume")
+
+    _run(bot._route_text(update, SimpleNamespace(args=None)))
+
+    assert update.message.reply_text.await_args.args[0] == "Volume: 40%"
+
+
+def test_volume_button_changes_the_level_in_place(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    change = Mock(return_value=50)
+    monkeypatch.setattr(bot.player, "change_volume", change)
+    update = _callback_update(data="volume:+10")
+
+    _run(bot._on_volume(update, _context()))
+
+    change.assert_called_once_with(10)
+    update.callback_query.answer.assert_awaited_once()
+    edit = update.callback_query.edit_message_text.await_args
+    assert edit.args[0] == "Volume: 50%"
+    assert _inline_data(edit.kwargs["reply_markup"]) == ["volume:-10", "volume:+10"]
+
+
+def test_volume_button_ignores_an_unchanged_level(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: True)
+    monkeypatch.setattr(bot.player, "change_volume", lambda delta: 100)
+    update = _callback_update(data="volume:+10")
+    update.callback_query.edit_message_text.side_effect = BadRequest("Message is not modified")
+
+    _run(bot._on_volume(update, _context()))
+
+    update.callback_query.answer.assert_awaited_once()
+
+
+def test_volume_button_denies_a_disallowed_user(monkeypatch):
+    monkeypatch.setattr(bot, "_is_allowed", lambda update: False)
+    change = Mock()
+    monkeypatch.setattr(bot.player, "change_volume", change)
+    update = _callback_update(data="volume:+10")
+
+    _run(bot._on_volume(update, _context()))
+
+    change.assert_not_called()
+    update.callback_query.answer.assert_awaited_once()
