@@ -27,6 +27,6 @@ jobs:
           python3 -m venv .venv
           ./.venv/bin/pip install -r requirements-dev.txt
       - name: Pre-commit
-        uses: Alfresco/alfresco-build-tools/.github/actions/pre-commit@89f740b969c2bbea6e99ecb57a6a68b5eb3a4342 # v19.17.0
+        uses: Alfresco/alfresco-build-tools/.github/actions/pre-commit@4830389c264afb68f5a973a080492f9670abda96 # v19.20.0
         with:
           skip_checkout: "true"
