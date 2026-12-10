@@ -94,8 +94,8 @@ class _StopWatching(Exception):
     pass
 
 
-def _motion_message():
-    data = SimpleNamespace(SimpleItem=[SimpleNamespace(Name="IsMotion", Value="true")])
+def _motion_message(value="true"):
+    data = SimpleNamespace(SimpleItem=[SimpleNamespace(Name="IsMotion", Value=value)])
     return SimpleNamespace(
         Topic=SimpleNamespace(_value_1="tns1:VideoSource/MotionAlarm"),
         Message=SimpleNamespace(_value_1=SimpleNamespace(Data=data)),
@@ -147,10 +147,10 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-async def _drive(monkeypatch, timeout, steps, alerts=1):
+async def _drive(monkeypatch, timeout, steps, alerts=1, wait=None):
     """Run watch_motion against a fake ONVIF camera, feeding (delay, messages)
     steps, and return the categories reported to on_motion once `alerts` have
-    been reported (or the drive times out)."""
+    been reported, or after `wait` seconds (default timeout + 1)."""
     service = _FakeService()
     camera = _FakeCamera(_FakeManager(service))
 
@@ -177,7 +177,7 @@ async def _drive(monkeypatch, timeout, steps, alerts=1):
         await service.queue.put(messages)
 
     try:
-        await asyncio.wait_for(seen.wait(), timeout=timeout + 1)
+        await asyncio.wait_for(seen.wait(), timeout=timeout + 1 if wait is None else wait)
     except asyncio.TimeoutError:
         pass
 
@@ -232,3 +232,38 @@ def test_consumed_classification_is_not_reused_by_a_later_alarm(monkeypatch):
         )
     )
     assert categories == ["person", "unknown"]
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_motion_while_debounced_restarts_the_quiet_window(monkeypatch, value):
+    monkeypatch.setattr(motion, "_debounce_seconds", lambda: 0.5)
+    categories = _run(
+        _drive(
+            monkeypatch,
+            timeout=1,
+            steps=[
+                (0, [_class_message("Human"), _motion_message()]),
+                (0.35, [_motion_message(value)]),
+                (0.35, [_class_message("Human"), _motion_message()]),
+            ],
+            alerts=2,
+            wait=0.1,
+        )
+    )
+    assert categories == ["person"]
+
+
+def test_motion_after_a_quiet_window_alerts_again(monkeypatch):
+    monkeypatch.setattr(motion, "_debounce_seconds", lambda: 0.5)
+    categories = _run(
+        _drive(
+            monkeypatch,
+            timeout=1,
+            steps=[
+                (0, [_class_message("Human"), _motion_message()]),
+                (0.7, [_class_message("Human"), _motion_message()]),
+            ],
+            alerts=2,
+        )
+    )
+    assert categories == ["person", "person"]

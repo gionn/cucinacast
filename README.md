@@ -87,8 +87,9 @@ feature is entirely disabled unless `ONVIF_USER` and `ONVIF_PASS` are both set):
   motion detection is disabled and the bot behaves exactly as without a camera.
 - `ONVIF_HOST` / `ONVIF_PORT` — the camera's address. If `ONVIF_HOST` is unset, the
   camera is auto-discovered via WS-Discovery on the LAN.
-- `MOTION_DEBOUNCE_SECONDS` — seconds between motion-triggered sound effects
-  (default `30`).
+- `MOTION_DEBOUNCE_SECONDS` — how many seconds the scene must stay still after a
+  sound effect before the next one can play (default `30`). Motion during that
+  time restarts the wait.
 - `MOTION_CLASSIFICATION_TIMEOUT_SECONDS` — how long to wait for the camera's
   object classification after a motion event before treating it as unclassified
   (default `10`). The classification often arrives a few seconds after the motion
@@ -207,7 +208,8 @@ If `ONVIF_USER` and `ONVIF_PASS` are set, the bot watches the configured ONVIF
 camera for motion. Generic motion (wind, shadows, etc.) is ignored — an alert only
 happens when the camera's object classification identifies a person, animal, or
 vehicle, and a short sound effect is played on the Nest Mini (a different sound per
-category, bundled under `assets/`). Motion events are debounced (one sound per 30s).
+category, bundled under `assets/`). Motion events are debounced: after a sound, the next one needs 30s without any
+motion, so someone lingering in view triggers only one.
 The bot waits for the camera's object classification (up to
 `MOTION_CLASSIFICATION_TIMEOUT_SECONDS`, default 10s) instead of reading it after a
 fixed short delay, so a classification that arrives late is still counted.

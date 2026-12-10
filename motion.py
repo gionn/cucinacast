@@ -113,14 +113,14 @@ async def watch_motion(on_motion):
     manager = await camera.create_pullpoint_manager(SUBSCRIPTION_INTERVAL, _on_subscription_lost)
     service = manager.get_service()
 
-    last_announced = 0
+    debounce_until = 0.0
     last_object_class = ""
     last_object_class_at = 0.0
     pending_classification = None
     pending_tasks = set()
 
     async def _evaluate_motion(classification_future):
-        nonlocal last_announced
+        nonlocal debounce_until
         # The classification often arrives well after its motion event, so wait
         # for it instead of reading a snapshot after a fixed short delay: a
         # classification that lands late still resolves the future and counts.
@@ -133,7 +133,7 @@ async def watch_motion(on_motion):
         category = describe_object(class_types)
         # Unclassified motion shouldn't block a real one from debouncing.
         if category != "unknown":
-            last_announced = time.monotonic()
+            debounce_until = time.monotonic() + _debounce_seconds()
         try:
             await on_motion(category)
         except Exception:
@@ -168,9 +168,15 @@ async def watch_motion(on_motion):
 
                 if MOTION_TOPIC not in topic:
                     continue
+                # Any motion event, start or end, restarts the window, so a new
+                # alert needs a quiet stretch.
+                now = time.monotonic()
+                debounced = now < debounce_until
+                if debounced:
+                    debounce_until = now + _debounce_seconds()
                 if not any(item.Value.lower() == "true" for item in simple_items):
                     continue
-                if time.monotonic() - last_announced < _debounce_seconds():
+                if debounced:
                     logger.info("Motion detected, debounced")
                     continue
                 if pending_tasks:

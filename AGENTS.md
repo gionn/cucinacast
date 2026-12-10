@@ -157,9 +157,10 @@ service first when you also trigger `/announce`, since both write
     classification seen just before the alarm, so late and early classifications
     both count. `pending_tasks` allows one evaluation at a time.
   - Debounce starts only once a category resolves, so unclassified motion (wind,
-    shadows) cannot suppress a real alert. `run_forever` retries after 30s, and
-    `watch_motion`'s `finally` cancels pending evaluations and tears down the
-    subscription.
+    shadows) cannot suppress a real alert. Inside the window, every motion event
+    (start or end) pushes it out again, so it needs a quiet stretch to expire.
+    `run_forever` retries after 30s, and `watch_motion`'s `finally` cancels
+    pending evaluations and tears down the subscription.
   - `describe_object` returns a language-neutral category
     ("person"/"animal"/"vehicle"/"unknown"), never wording.
 - `announce.py` — a Chromecast can only fetch HTTP(S), so audio is served by a
