@@ -267,3 +267,23 @@ def test_motion_after_a_quiet_window_alerts_again(monkeypatch):
         )
     )
     assert categories == ["person", "person"]
+
+
+def test_motion_end_after_the_window_expired_still_restarts_it(monkeypatch):
+    # Cameras that hold one long alarm send a single end event, possibly long
+    # after the window opened by its start has expired.
+    monkeypatch.setattr(motion, "_debounce_seconds", lambda: 0.3)
+    categories = _run(
+        _drive(
+            monkeypatch,
+            timeout=1,
+            steps=[
+                (0, [_class_message("Human"), _motion_message()]),
+                (0.5, [_motion_message("false")]),
+                (0.1, [_class_message("Human"), _motion_message()]),
+            ],
+            alerts=2,
+            wait=0.1,
+        )
+    )
+    assert categories == ["person"]

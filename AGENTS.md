@@ -159,6 +159,8 @@ service first when you also trigger `/announce`, since both write
   - Debounce starts only once a category resolves, so unclassified motion (wind,
     shadows) cannot suppress a real alert. Inside the window, every motion event
     (start or end) pushes it out again, so it needs a quiet stretch to expire.
+    The end of the alerted motion restarts it even after it expired, since some
+    cameras hold one alarm for as long as the motion lasts.
     `run_forever` retries after 30s, and `watch_motion`'s `finally` cancels
     pending evaluations and tears down the subscription.
   - `describe_object` returns a language-neutral category

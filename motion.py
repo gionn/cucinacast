@@ -114,13 +114,15 @@ async def watch_motion(on_motion):
     service = manager.get_service()
 
     debounce_until = 0.0
+    motion_active = False
+    alerted_motion_open = False
     last_object_class = ""
     last_object_class_at = 0.0
     pending_classification = None
     pending_tasks = set()
 
     async def _evaluate_motion(classification_future):
-        nonlocal debounce_until
+        nonlocal debounce_until, alerted_motion_open
         # The classification often arrives well after its motion event, so wait
         # for it instead of reading a snapshot after a fixed short delay: a
         # classification that lands late still resolves the future and counts.
@@ -134,6 +136,7 @@ async def watch_motion(on_motion):
         # Unclassified motion shouldn't block a real one from debouncing.
         if category != "unknown":
             debounce_until = time.monotonic() + _debounce_seconds()
+            alerted_motion_open = motion_active
         try:
             await on_motion(category)
         except Exception:
@@ -168,13 +171,16 @@ async def watch_motion(on_motion):
 
                 if MOTION_TOPIC not in topic:
                     continue
+                motion_active = any(item.Value.lower() == "true" for item in simple_items)
                 # Any motion event, start or end, restarts the window, so a new
-                # alert needs a quiet stretch.
+                # alert needs a quiet stretch. The alerted motion's end counts even
+                # after the window expired, for cameras holding one long alarm.
                 now = time.monotonic()
                 debounced = now < debounce_until
-                if debounced:
+                if debounced or (alerted_motion_open and not motion_active):
                     debounce_until = now + _debounce_seconds()
-                if not any(item.Value.lower() == "true" for item in simple_items):
+                if not motion_active:
+                    alerted_motion_open = False
                     continue
                 if debounced:
                     logger.info("Motion detected, debounced")
