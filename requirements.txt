@@ -1,6 +1,6 @@
 catt==0.13.3
 zeroconf==0.154.0
-yt-dlp==2026.11.23
+yt-dlp==2026.12.6
 python-telegram-bot==22.8
 python-dotenv==1.2.4
 onvif-zeep-async==4.3.0
