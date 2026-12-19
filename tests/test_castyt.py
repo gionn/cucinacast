@@ -956,6 +956,34 @@ def test_poll_heartbeat_clears_the_queue_when_the_track_was_stopped(idle_reason)
     assert player.index == -1
 
 
+def test_poll_heartbeat_keeps_the_queue_right_after_resuming(monkeypatch):
+    # Until the receiver reports the resumed load, its cached status is still
+    # the finished announcement's, which looks like an external stop.
+    monkeypatch.setattr(castyt, "StreamInfo", _FakeStreamInfo)
+    device = _FakeDevice()
+    device.controller.info = {
+        "player_state": "IDLE",
+        "idle_reason": "FINISHED",
+        "content_id": "http://host/a.mp3?t=1",
+    }
+    player = castyt.Player()
+    player._device = device
+    player.query = "q"
+    player.queue = [{"id": "a", "title": "A", "url": "u"}]
+    player.index = 0
+    player._announcing_content_id = "http://host/a.mp3?t=1"
+    player._interrupted_at_seconds = 91.9
+
+    player.new_media_status(
+        _media_status(content_id="http://host/a.mp3?t=1", state="IDLE", idle_reason="FINISHED")
+    )
+    player._poll_heartbeat()
+
+    assert player.query == "q"
+    assert player.queue == [{"id": "a", "title": "A", "url": "u"}]
+    assert player.index == 0
+
+
 def test_poll_heartbeat_skips_while_announcing():
     device = _FakeDevice()
     device.controller.info = {"player_state": "IDLE", "content_id": "http://host/a.mp3"}

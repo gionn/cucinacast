@@ -27,6 +27,8 @@ DISCOVERY_RETRIES = 3
 DISCOVERY_RETRY_DELAY_SECONDS = 3
 
 HEARTBEAT_INTERVAL_SECONDS = 60
+# Until the receiver reports a load, its cached status still describes the previous media.
+HEARTBEAT_LOAD_GRACE_SECONDS = 15
 RESTORE_STATUS_TIMEOUT_SECONDS = 5
 RESTORE_STATUS_POLL_SECONDS = 0.2
 
@@ -186,6 +188,7 @@ class Player:
         self.index = -1
         self._announcing_content_id = None
         self._track_started_at = 0
+        self._loaded_at = None
         self._interrupted_at_seconds = None
         self._current_content_id = None
         self._poll_guard = threading.Lock()
@@ -247,6 +250,11 @@ class Player:
                 # The speaker is playing our announcement, not the queue.
                 return
             if not self._device:
+                return
+            if (
+                self._loaded_at is not None
+                and time.monotonic() - self._loaded_at < HEARTBEAT_LOAD_GRACE_SECONDS
+            ):
                 return
             try:
                 info = self._device.controller.info
@@ -435,7 +443,8 @@ class Player:
         device.controller.prep_app()
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
-        self._track_started_at = time.monotonic() - (current_time or 0)
+        self._loaded_at = time.monotonic()
+        self._track_started_at = self._loaded_at - (current_time or 0)
         _persist(
             storage.save_queue,
             self.query,
