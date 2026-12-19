@@ -101,7 +101,9 @@ service first when you also trigger `/announce`, since both write
     `HEARTBEAT_INTERVAL_SECONDS` to catch a reboot or network dropout, which
     produce no status event; when the device has stopped on its own it clears
     the queue through `_cleanup_external_stop`. It skips while an announcement
-    is in flight and when the idle status names the track it is playing with
+    is in flight, for `HEARTBEAT_LOAD_GRACE_SECONDS` after any load (the
+    cached status still describes the previous media, e.g. the finished
+    announcement right after a resume), and when the idle status names the track it is playing with
     reason `FINISHED`, because that one is a normal ending the status listener
     is already advancing; a matching content id with any other reason is a stop
     the receiver or the user performed. The worker owns its own `Event`, so
