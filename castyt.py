@@ -7,12 +7,15 @@ import random
 import threading
 import time
 from collections import namedtuple
+from functools import partial
+from urllib.parse import parse_qs, urlsplit
 
 import zeroconf
 from catt.api import CattDevice
 from catt.discovery import get_cast_infos
 from catt.error import CastError
 from catt.stream_info import StreamInfo
+from pychromecast.controllers.media import MEDIA_PLAYER_ERROR_CODES
 from yt_dlp import YoutubeDL
 
 import navidrome
@@ -83,6 +86,20 @@ def _loggable(content_id):
     return content_id.partition("?")[0] if isinstance(content_id, str) else content_id
 
 
+def _log_youtube_load(video_id, url, content_type):
+    parts = urlsplit(url)
+    params = parse_qs(parts.query)
+    logger.info(
+        "Loading YouTube video %s from %s: client %s, itag %s, stream type %s, content type %s",
+        video_id,
+        parts.hostname,
+        params.get("c", ["unknown"])[0],
+        params.get("itag", ["unknown"])[0],
+        params.get("mime", ["unknown"])[0],
+        content_type or "not set (catt default)",
+    )
+
+
 def _snapshot_status(status):
     return _MediaStatus(
         getattr(status, "player_state", None),
@@ -108,10 +125,16 @@ class _StatusDispatcher:
         self._worker = None
 
     def new_media_status(self, status):
+        self._dispatch(partial(self._player.new_media_status, _snapshot_status(status)))
+
+    def load_media_failed(self, queue_item_id, error_code):
+        self._dispatch(partial(self._player.load_media_failed, queue_item_id, error_code))
+
+    def _dispatch(self, handle):
         if self._worker is None:
             self._worker = threading.Thread(target=self._run, name="cast-media-status", daemon=True)
             self._worker.start()
-        self._pending.put((_snapshot_status(status), None))
+        self._pending.put((handle, None))
 
     def drain(self, timeout=5.0):
         """Return once every status queued so far has been handled."""
@@ -124,12 +147,12 @@ class _StatusDispatcher:
 
     def _run(self):
         while True:
-            status, handled = self._pending.get()
+            handle, handled = self._pending.get()
             if handled is not None:
                 handled.set()
                 continue
             try:
-                self._player.new_media_status(status)
+                handle()
             except Exception:
                 logger.exception("Error handling media status")
 
@@ -331,6 +354,34 @@ class Player:
         except DeviceUnavailable:
             logger.warning("Speaker unavailable; not resuming queue")
 
+    def load_media_failed(self, queue_item_id, error_code):
+        """Log a LOAD_FAILED; pychromecast reports only those with an error code."""
+        logger.warning(
+            "Speaker failed to load media: error %s (%s), queue item %s",
+            error_code,
+            MEDIA_PLAYER_ERROR_CODES.get(error_code, "unknown code"),
+            queue_item_id,
+        )
+
+    def _log_media_error_locked(self, content_id):
+        if content_id is None or content_id != self._current_content_id:
+            logger.debug("Speaker reported an error for other media %r", _loggable(content_id))
+            return
+        entry = self.queue[self.index] if 0 <= self.index < len(self.queue) else {}
+        # A track reattached to after a restart was not loaded by this process.
+        elapsed = (
+            "unknown time"
+            if self._loaded_at is None
+            else f"{time.monotonic() - self._loaded_at:.1f}s"
+        )
+        logger.warning(
+            "Speaker reported an error for %r (id %s) from %s, %s after loading it",
+            entry.get("title"),
+            entry.get("id"),
+            urlsplit(content_id).hostname,
+            elapsed,
+        )
+
     def new_media_status(self, status):
         if status.player_state != "IDLE":
             return
@@ -339,6 +390,7 @@ class Player:
             # leave an announcement in flight and the queue interrupted.
             with self._lock:
                 if status.content_id != self._announcing_content_id:
+                    self._log_media_error_locked(status.content_id)
                     return
                 logger.warning("Announcement failed to play; resuming")
                 self._end_announcement_locked()
@@ -440,6 +492,7 @@ class Player:
                 "thumb": stream.video_thumbnail,
                 "stream_type": stream.stream_type,
             }
+            _log_youtube_load(entry["id"], url, media["content_type"])
         device.controller.prep_app()
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url

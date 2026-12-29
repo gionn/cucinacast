@@ -1609,3 +1609,102 @@ def test_a_queued_song_streams_in_the_format_it_was_queued_with(monkeypatch):
 
     url = device.controller.play_media_url.call_args.args[0]
     assert "format=raw" in url
+
+
+_YOUTUBE_STREAM = (
+    "https://rr3---sn-u1hpa5-53.googlevideo.com/videoplayback"
+    "?expire=1&ip=203.0.113.7&c=TVHTML5&itag=251&mime=audio%2Fwebm&sig=secretsig"
+)
+
+
+class _FakeYoutubeStreamInfo(_FakeStreamInfo):
+    def __init__(self, url, cast_info=None):
+        super().__init__(url, cast_info)
+        self.video_url = _YOUTUBE_STREAM
+        self.guessed_content_type = None
+
+
+def _playing_youtube(monkeypatch):
+    monkeypatch.setattr(castyt, "StreamInfo", _FakeYoutubeStreamInfo)
+    player, listener = _player_with_device(monkeypatch)
+    player.queue = [{"id": "9OHE71sGjiU", "title": "Da Funk", "url": "u"}]
+    player.index = 0
+    player._try_play_locked()
+    return player, listener
+
+
+def test_a_youtube_load_logs_the_stream_details(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="castyt")
+
+    _playing_youtube(monkeypatch)
+
+    line = next((m for m in caplog.messages if "9OHE71sGjiU" in m), "")
+    assert "rr3---sn-u1hpa5-53.googlevideo.com" in line
+    assert "itag 251" in line
+    assert "client TVHTML5" in line
+    assert "audio/webm" in line
+    assert "203.0.113.7" not in caplog.text
+    assert "secretsig" not in caplog.text
+
+
+def test_a_track_the_speaker_refuses_is_logged(monkeypatch, caplog):
+    player, listener = _playing_youtube(monkeypatch)
+    player._loaded_at = castyt.time.monotonic() - 100
+    device = player._device
+    device.controller.play_media_url.reset_mock()
+    caplog.clear()
+
+    listener.new_media_status(
+        _media_status(content_id=_YOUTUBE_STREAM, state="IDLE", idle_reason="ERROR")
+    )
+    player._status_dispatcher.drain()
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "'Da Funk'" in warnings[0]
+    assert "9OHE71sGjiU" in warnings[0]
+    assert "rr3---sn-u1hpa5-53.googlevideo.com" in warnings[0]
+    assert "100." in warnings[0]
+    assert "203.0.113.7" not in caplog.text
+    assert "secretsig" not in caplog.text
+    device.controller.play_media_url.assert_not_called()
+    assert player.index == 0
+    assert len(player.queue) == 1
+
+
+def test_an_error_for_a_reattached_track_is_logged(caplog):
+    # restore() learns the content id without loading anything, so there is no load time.
+    player = _navidrome_player()
+    player._current_content_id = _NAVIDROME_STREAM
+
+    player.new_media_status(
+        _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="ERROR")
+    )
+
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    assert "secrettoken" not in caplog.text
+
+
+def test_an_error_for_foreign_media_is_not_logged_at_info(monkeypatch, caplog):
+    player, _ = _playing_youtube(monkeypatch)
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="castyt")
+
+    player.new_media_status(
+        _media_status(content_id="http://news.example/other", state="IDLE", idle_reason="ERROR")
+    )
+
+    assert caplog.records == []
+
+
+def test_load_failed_is_logged_off_the_socket_thread(monkeypatch, caplog):
+    player, listener = _player_with_device(monkeypatch)
+    # pychromecast calls every method of its listener interface.
+    assert hasattr(listener, "load_media_failed"), "LOAD_FAILED is not handled"
+
+    listener.load_media_failed(1, 104)
+    player._status_dispatcher.drain()
+
+    record = next(r for r in caplog.records if "104" in r.getMessage())
+    assert record.levelno == logging.WARNING
+    assert record.threadName == "cast-media-status"
