@@ -1,3 +1,4 @@
+import itertools
 import logging
 import sqlite3
 import threading
@@ -1711,6 +1712,7 @@ class _Speaker:
 
     def __init__(self, monkeypatch, queue, query=None):
         self.loads = []
+        links = itertools.count(1)
         self.resolving = threading.Event()
         self.may_resolve = threading.Event()
         self.may_resolve.set()
@@ -1721,10 +1723,8 @@ class _Speaker:
                 super().__init__(url, cast_info)
                 speaker.resolving.set()
                 assert speaker.may_resolve.wait(5)
-                speaker.links += 1
-                self.video_url = f"http://yt/{url}?link={speaker.links}"
+                self.video_url = f"http://yt/{url}?link={next(links)}"
 
-        self.links = 0
         monkeypatch.setattr(castyt, "StreamInfo", StreamInfo)
         self.player, self.listener = _player_with_device(monkeypatch)
         monkeypatch.setattr(self.player, "_start_polling", lambda: None)
@@ -1734,15 +1734,16 @@ class _Speaker:
         )
         self.player._start_queue(queue, query)
 
-    def report(self, idle_reason=None, content_id=None):
+    def report(self, idle_reason=None, content_id=None, drain=True):
         state = "IDLE" if idle_reason else "PLAYING"
         content_id = content_id or self.loads[-1][0]
         self.listener.new_media_status(_media_status(content_id, state, idle_reason))
+        if drain:
+            self.player._status_dispatcher.drain()
 
     def refuse(self, times=1):
         for _ in range(times):
             self.report("ERROR")
-            self.player._status_dispatcher.drain()
 
     def tracks(self):
         return [url.rpartition("/")[2].partition("?")[0] for url, _ in self.loads]
@@ -1815,7 +1816,6 @@ def test_the_failed_track_count_restarts_when_playback_recovers(monkeypatch, rec
 
     if recover == "finish":
         speaker.report("FINISHED")
-        speaker.player._status_dispatcher.drain()
     else:
         speaker.player.skip()
     speaker.refuse(times=failures * castyt.MAX_LOAD_ATTEMPTS)
@@ -1828,7 +1828,6 @@ def test_a_late_error_for_an_older_link_is_ignored(monkeypatch):
     speaker.refuse()
 
     speaker.report("ERROR", content_id="http://yt/a?link=1")
-    speaker.player._status_dispatcher.drain()
 
     assert len(speaker.loads) == 2
 
@@ -1850,16 +1849,16 @@ def test_an_error_without_content_id_does_not_restart_the_track():
     [
         (lambda player: player.stop(), ["a"]),
         (lambda player: player.skip(), ["a", "n"]),
-        (lambda player: player.play_entries([dict(_NAVIDROME_ENTRY)], "x"), ["a", "s1"]),
+        (lambda player: player.play_entries([_nav_entry("s1")], "x"), ["a", "s1"]),
         (lambda player: player.announce("http://host/hi.mp3"), ["a", "hi.mp3"]),
     ],
     ids=["stop", "skip", "play", "announce"],
 )
 def test_a_command_during_a_retry_does_not_wait_and_wins(monkeypatch, command, expected):
-    speaker = _Speaker(monkeypatch, _yt("a") + [dict(_NAVIDROME_ENTRY, id="n")])
+    speaker = _Speaker(monkeypatch, _yt("a") + [_nav_entry("n")])
     speaker.resolving.clear()
     speaker.may_resolve.clear()
-    speaker.report("ERROR")
+    speaker.report("ERROR", drain=False)
     assert speaker.resolving.wait(5), "the refused track was not resolved again"
 
     caller = threading.Thread(target=command, args=(speaker.player,), daemon=True)
@@ -1877,11 +1876,9 @@ def test_a_command_during_a_retry_does_not_wait_and_wins(monkeypatch, command, e
 def test_a_refused_resume_is_retried_from_the_same_position(monkeypatch):
     speaker = _Speaker(monkeypatch, _yt("a"))
     speaker.report()
-    speaker.player._status_dispatcher.drain()
     speaker.player._track_started_at -= 60
     speaker.player.announce("http://host/hi.mp3")
     speaker.report("FINISHED")
-    speaker.player._status_dispatcher.drain()
     resumed_at = speaker.loads[-1][1]
 
     speaker.refuse(times=2)
@@ -1893,7 +1890,6 @@ def test_a_refused_resume_is_retried_from_the_same_position(monkeypatch):
 def test_an_error_mid_track_continues_from_where_it_stopped(monkeypatch):
     speaker = _Speaker(monkeypatch, _yt("a", "b"))
     speaker.report()
-    speaker.player._status_dispatcher.drain()
     speaker.player._track_started_at -= 60
 
     speaker.refuse()
@@ -1924,7 +1920,7 @@ def test_retries_record_one_play(monkeypatch):
 
 
 def test_a_retry_that_cannot_be_resolved_moves_on(monkeypatch):
-    speaker = _Speaker(monkeypatch, _yt("a") + [dict(_NAVIDROME_ENTRY)])
+    speaker = _Speaker(monkeypatch, _yt("a") + [_nav_entry("s1")])
     monkeypatch.setattr(castyt, "StreamInfo", Mock(side_effect=CastError("gone")))
 
     speaker.refuse()
