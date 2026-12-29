@@ -71,10 +71,13 @@ service first when you also trigger `/announce`, since both write
     content id is the one we loaded: the track's URL, or the announcement URL,
     which `announce.py` gives a fresh token per call so a replaced announcement
     cannot be mistaken for the current one. Media the user started on the speaker
-    is never taken over, and `_grow_queue_locked` re-searches the current query
-    when the queue empties. A queue without a query is finite: `play_entries`
-    starts one for a Navidrome album or track, and it is cleared when its last
-    track ends. Only queries are recorded in `plays`.
+    is never taken over. `IDLE` + `ERROR` for our track is only logged, with the
+    video id and server; `LOAD_FAILED` reaches `load_media_failed` only when it
+    carries a `detailedErrorCode`, which the Nest Mini often omits.
+    `_grow_queue_locked` re-searches the current query when the queue empties. A
+    queue without a query is finite: `play_entries` starts one for a Navidrome
+    album or track, and it is cleared when its last track ends. Only queries are
+    recorded in `plays`.
   - Entries carrying `content_type` are Navidrome songs. They hold ids, not URLs:
     `_play_current_locked` builds the token-bearing stream and cover URLs at play
     time and casts them directly, since yt-dlp cannot resolve them. Their
