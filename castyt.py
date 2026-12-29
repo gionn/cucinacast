@@ -32,6 +32,9 @@ DISCOVERY_RETRY_DELAY_SECONDS = 3
 HEARTBEAT_INTERVAL_SECONDS = 60
 # Until the receiver reports a load, its cached status still describes the previous media.
 HEARTBEAT_LOAD_GRACE_SECONDS = 15
+# A link the speaker refuses is refused every time, so each attempt resolves a new one.
+MAX_LOAD_ATTEMPTS = 5
+MAX_FAILED_TRACKS = 3
 RESTORE_STATUS_TIMEOUT_SECONDS = 5
 RESTORE_STATUS_POLL_SECONDS = 0.2
 
@@ -98,6 +101,20 @@ def _log_youtube_load(video_id, url, content_type):
         params.get("mime", ["unknown"])[0],
         content_type or "not set (catt default)",
     )
+
+
+def _resolve_youtube(entry, cast_info):
+    """The stream URL and `play_media_url` arguments; the link differs on every call."""
+    stream = StreamInfo(entry["url"], cast_info=cast_info)
+    url = stream.video_url
+    media = {
+        "title": stream.video_title,
+        "content_type": stream.guessed_content_type,
+        "thumb": stream.video_thumbnail,
+        "stream_type": stream.stream_type,
+    }
+    _log_youtube_load(entry["id"], url, media["content_type"])
+    return url, media
 
 
 def _snapshot_status(status):
@@ -212,11 +229,19 @@ class Player:
         self._announcing_content_id = None
         self._track_started_at = 0
         self._loaded_at = None
+        self._load_position = None
+        self._load_attempts = 0
+        self._track_played = False
+        self._failed_tracks = 0
         self._interrupted_at_seconds = None
         self._current_content_id = None
         self._poll_guard = threading.Lock()
         self._poll_stop_event = None
         self._poll_thread = None
+
+    def _is_current_locked(self, content_id):
+        """Whether this is the track we loaded, not media the user started."""
+        return content_id is not None and content_id == self._current_content_id
 
     def _clear_announcing(self):
         self._announcing_content_id = None
@@ -285,13 +310,10 @@ class Player:
                 return
             if info.get("player_state") not in (None, "IDLE"):
                 return
-            idle_content_id = info.get("content_id")
-            if (
-                info.get("idle_reason") == "FINISHED"
-                and idle_content_id is not None
-                and idle_content_id == self._current_content_id
+            if info.get("idle_reason") in ("FINISHED", "ERROR") and self._is_current_locked(
+                info.get("content_id")
             ):
-                # Our track ended by itself; the status listener advances the queue.
+                # Our track ended or failed; the status listener advances or retries.
                 return
             self._cleanup_external_stop()
 
@@ -364,7 +386,7 @@ class Player:
         )
 
     def _log_media_error_locked(self, content_id):
-        if content_id is None or content_id != self._current_content_id:
+        if not self._is_current_locked(content_id):
             logger.debug("Speaker reported an error for other media %r", _loggable(content_id))
             return
         entry = self.queue[self.index] if 0 <= self.index < len(self.queue) else {}
@@ -382,18 +404,97 @@ class Player:
             elapsed,
         )
 
+    def _failed_entry_locked(self, content_id):
+        """The queue entry to retry or skip after an error, or None when the media
+        is not the track we are playing (any more)."""
+        if not self._is_current_locked(content_id):
+            return None
+        if self._announcing_content_id is not None or not 0 <= self.index < len(self.queue):
+            # The end of the announcement loads a new link by itself.
+            return None
+        return self.queue[self.index]
+
+    def _handle_media_error(self, content_id):
+        """Retry a failed YouTube track with a new link, or move on to the next track."""
+        with self._lock:
+            if content_id is not None and content_id == self._announcing_content_id:
+                # A media the device gave up on never reaches FINISHED, which would
+                # leave an announcement in flight and the queue interrupted.
+                logger.warning("Announcement failed to play; resuming")
+                self._end_announcement_locked()
+                return
+            self._log_media_error_locked(content_id)
+            entry = self._failed_entry_locked(content_id)
+            if entry is None:
+                return
+            if entry.get("content_type") or self._load_attempts >= MAX_LOAD_ATTEMPTS:
+                self._give_up_on_track_locked()
+                return
+            cast_info = self._ensure_device()._cast.cast_info
+            position = self._load_position
+            if self._track_played:
+                position = time.monotonic() - self._track_started_at
+            attempt = self._load_attempts + 1
+        logger.info(
+            "Retrying %r with a new link, attempt %d of %d",
+            entry.get("title"),
+            attempt,
+            MAX_LOAD_ATTEMPTS,
+        )
+        # Resolved without the lock: it takes seconds, and stop or skip must not wait.
+        try:
+            resolved = _resolve_youtube(entry, cast_info)
+        except Exception:
+            logger.exception("Failed to get a new link for %r", entry.get("title"))
+            resolved = None
+        with self._lock:
+            if self._failed_entry_locked(content_id) is not entry:
+                return
+            if resolved is None:
+                self._give_up_on_track_locked()
+            else:
+                self._retry_load_locked(resolved, position, attempt)
+
+    def _retry_load_locked(self, resolved, position, attempt):
+        url, media = resolved
+        try:
+            self._load_locked(url, media, position, attempt)
+            return
+        except DeviceUnavailable:
+            raise
+        except CastError:
+            logger.exception("Failed to load the new link")
+            self._reset_cast_device_locked()
+        except Exception:
+            logger.exception("Failed to load the new link")
+        self._give_up_on_track_locked()
+
+    def _give_up_on_track_locked(self):
+        logger.warning(
+            "Giving up on %r after %d attempts",
+            self.queue[self.index].get("title"),
+            self._load_attempts,
+        )
+        self._failed_tracks += 1
+        if self._failed_tracks >= MAX_FAILED_TRACKS:
+            logger.warning("%d tracks failed in a row; clearing the queue", self._failed_tracks)
+            self._clear_queue_locked()
+            return
+        self._play_next_locked()
+
     def new_media_status(self, status):
+        if status.player_state == "PLAYING":
+            with self._lock:
+                if self._is_current_locked(status.content_id):
+                    self._track_played = True
+            return
         if status.player_state != "IDLE":
             return
         if status.idle_reason == "ERROR":
-            # A media the device gave up on never reaches FINISHED, which would
-            # leave an announcement in flight and the queue interrupted.
-            with self._lock:
-                if status.content_id != self._announcing_content_id:
-                    self._log_media_error_locked(status.content_id)
-                    return
-                logger.warning("Announcement failed to play; resuming")
-                self._end_announcement_locked()
+            try:
+                self._handle_media_error(status.content_id)
+            except DeviceUnavailable:
+                logger.warning("Speaker unavailable; not retrying the track")
             return
         if status.idle_reason != "FINISHED":
             if self._announcing_content_id is not None:
@@ -422,7 +523,7 @@ class Player:
                 # ours, so a FINISHED can belong to media the user started.
                 logger.info("No active playback queue; ignoring finished media")
                 return
-            if finished_content_id is None or finished_content_id != self._current_content_id:
+            if not self._is_current_locked(finished_content_id):
                 # The finished media isn't the one we loaded, so it isn't ours to
                 # advance.
                 logger.info(
@@ -430,6 +531,7 @@ class Player:
                     _loggable(finished_content_id),
                 )
                 return
+            self._failed_tracks = 0
             try:
                 self._play_next_locked()
             except DeviceUnavailable:
@@ -467,7 +569,6 @@ class Player:
         entry = self.queue[self.index]
         # A failed attempt must not leave the previous track's id looking like ours.
         self._current_content_id = None
-        device = self._ensure_device()
         if entry.get("content_type"):
             # A Navidrome stream is already a plain audio URL; resolving it
             # through yt-dlp would fail.
@@ -484,19 +585,19 @@ class Player:
                 metadata = dict(entry["cast_metadata"])
                 media.update(title=metadata["title"], media_info={"metadata": metadata})
         else:
-            stream = StreamInfo(entry["url"], cast_info=device._cast.cast_info)
-            url = stream.video_url
-            media = {
-                "title": stream.video_title,
-                "content_type": stream.guessed_content_type,
-                "thumb": stream.video_thumbnail,
-                "stream_type": stream.stream_type,
-            }
-            _log_youtube_load(entry["id"], url, media["content_type"])
+            url, media = _resolve_youtube(entry, self._ensure_device()._cast.cast_info)
+        self._load_locked(url, media, current_time)
+
+    def _load_locked(self, url, media, current_time, attempt=1):
+        self._current_content_id = None
+        device = self._ensure_device()
         device.controller.prep_app()
         device.controller.play_media_url(url, current_time=current_time, **media)
         self._current_content_id = url
         self._loaded_at = time.monotonic()
+        self._load_position = current_time
+        self._load_attempts = attempt
+        self._track_played = False
         self._track_started_at = self._loaded_at - (current_time or 0)
         _persist(
             storage.save_queue,
@@ -577,6 +678,7 @@ class Player:
             self.query = query
             self.queue = list(entries)
             self.index = 0
+            self._failed_tracks = 0
             self._clear_announcing()  # a fresh play supersedes any in-flight announcement
             played = self._try_play_locked()
         if not played:
@@ -589,6 +691,7 @@ class Player:
             if not (0 <= self.index < len(self.queue)):
                 raise RuntimeError("Nothing is playing.")
             self._clear_announcing()
+            self._failed_tracks = 0
             self.index += 1
             played = self._try_play_locked()
             if not played and self._device is not None:
@@ -671,6 +774,8 @@ class Player:
                 logger.info("Saved queue restored; the speaker is not playing it")
                 return None
             self._current_content_id = content_id
+            self._load_attempts = 1
+            self._track_played = True
             self._track_started_at = time.monotonic() - (info.get("current_time") or 0)
             return self.queue[self.index].get("title")
 

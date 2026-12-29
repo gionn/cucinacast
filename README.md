@@ -158,7 +158,7 @@ Nest Mini.
   straight to YouTube without asking. Also triggered by sending any plain text message
   (no need for the `/play` prefix). YouTube results auto-advance, fetching more for the
   same query when the queue runs out and going until `/stop`. Unplayable results
-  (private/removed videos) are skipped automatically. Sent with no query, `/play` asks what to play and shows buttons for the last eight albums, tracks and YouTube searches you played, so one tap plays them again.
+  (private/removed videos) are skipped automatically. If the speaker refuses a YouTube stream, the bot tries up to five links before moving on to the next track, and it stops after three failed tracks in a row. Sent with no query, `/play` asks what to play and shows buttons for the last eight albums, tracks and YouTube searches you played, so one tap plays them again.
 - `/announce <text>` — speak a custom message on the Nest Mini, interrupting current
   playback, then resume it from approximately where it left off. Same two-step prompt
   as `/play` if sent with no text.

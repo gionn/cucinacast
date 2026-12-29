@@ -70,14 +70,25 @@ service first when you also trigger `/announce`, since both write
   - `new_media_status` advances only on `IDLE` + `FINISHED`, and only when the
     content id is the one we loaded: the track's URL, or the announcement URL,
     which `announce.py` gives a fresh token per call so a replaced announcement
-    cannot be mistaken for the current one. Media the user started on the speaker
-    is never taken over. `IDLE` + `ERROR` for our track is only logged, with the
-    video id and server; `LOAD_FAILED` reaches `load_media_failed` only when it
-    carries a `detailedErrorCode`, which the Nest Mini often omits.
+    cannot be mistaken for the current one. Media the user started on the
+    speaker is never taken over. `LOAD_FAILED` reaches `load_media_failed` only
+    when it carries a `detailedErrorCode`, which the Nest Mini often omits.
     `_grow_queue_locked` re-searches the current query when the queue empties. A
     queue without a query is finite: `play_entries` starts one for a Navidrome
     album or track, and it is cleared when its last track ends. Only queries are
     recorded in `plays`.
+  - `IDLE` + `ERROR` for our track goes to `_handle_media_error`. The speaker
+    refuses about half of the YouTube links, each one consistently, so a YouTube
+    track is resolved again for every attempt, up to `MAX_LOAD_ATTEMPTS` loads,
+    then skipped. A Navidrome track is skipped at once. An error after the track
+    had been `PLAYING` uses the same attempts and continues from where it
+    stopped; a refused load keeps its start position. Resuming after an
+    announcement starts a new count. yt-dlp runs outside `_lock` during a retry,
+    so afterwards `_failed_entry_locked` checks that no stop, skip, play or
+    announcement took over. `MAX_FAILED_TRACKS` in a row clear the queue, since
+    a query queue would otherwise grow forever; only a `FINISHED` track, `skip`
+    or a new play resets that count, as a track can reach `PLAYING` and still
+    fail.
   - Entries carrying `content_type` are Navidrome songs. They hold ids, not URLs:
     `_play_current_locked` builds the token-bearing stream and cover URLs at play
     time and casts them directly, since yt-dlp cannot resolve them. Their
@@ -104,14 +115,14 @@ service first when you also trigger `/announce`, since both write
     `HEARTBEAT_INTERVAL_SECONDS` to catch a reboot or network dropout, which
     produce no status event; when the device has stopped on its own it clears
     the queue through `_cleanup_external_stop`. It skips while an announcement
-    is in flight, for `HEARTBEAT_LOAD_GRACE_SECONDS` after any load (the
-    cached status still describes the previous media, e.g. the finished
-    announcement right after a resume), and when the idle status names the track it is playing with
-    reason `FINISHED`, because that one is a normal ending the status listener
-    is already advancing; a matching content id with any other reason is a stop
-    the receiver or the user performed. The worker owns its own `Event`, so
-    `_stop_polling` interrupts the wait between checks instead of dropping the
-    handle on a thread that is still sleeping.
+    is in flight, for `HEARTBEAT_LOAD_GRACE_SECONDS` after any load (the cached
+    status still describes the previous media, e.g. the finished announcement
+    right after a resume), and when the idle status names the track it is
+    playing with reason `FINISHED` or `ERROR`, because the status listener is
+    already advancing or retrying it; a matching content id with any other
+    reason is a stop the receiver or the user performed. The worker owns its own
+    `Event`, so `_stop_polling` interrupts the wait between checks instead of
+    dropping the handle on a thread that is still sleeping.
   - `StreamInfo` must be built with `cast_info=device._cast.cast_info` and played
     with `content_type=stream.guessed_content_type`; otherwise yt-dlp/catt choose
     a video/mp4 format the audio-only device cannot play. Live YouTube streams

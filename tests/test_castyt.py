@@ -1,3 +1,4 @@
+import itertools
 import logging
 import sqlite3
 import threading
@@ -910,13 +911,14 @@ def test_poll_heartbeat_detects_external_stop(monkeypatch):
     assert player.index == -1
 
 
-def test_poll_heartbeat_ignores_the_track_that_just_finished():
-    # The device reports IDLE for the track it has finished, which arrives
-    # before the status listener has advanced the queue.
+@pytest.mark.parametrize("idle_reason", ["FINISHED", "ERROR"])
+def test_poll_heartbeat_leaves_a_track_that_ended_to_the_status_listener(idle_reason):
+    # The device reports IDLE for the track that finished or failed until the
+    # status listener has loaded the next one, or a new link for the same one.
     device = _FakeDevice()
     device.controller.info = {
         "player_state": "IDLE",
-        "idle_reason": "FINISHED",
+        "idle_reason": idle_reason,
         "content_id": "u",
     }
     player = castyt.Player()
@@ -932,10 +934,10 @@ def test_poll_heartbeat_ignores_the_track_that_just_finished():
     assert len(player.queue) == 1
 
 
-@pytest.mark.parametrize("idle_reason", ["CANCELLED", "INTERRUPTED", "ERROR"])
+@pytest.mark.parametrize("idle_reason", ["CANCELLED", "INTERRUPTED"])
 def test_poll_heartbeat_clears_the_queue_when_the_track_was_stopped(idle_reason):
-    # The receiver keeps the content id when it stops our track for any reason
-    # other than reaching its end, so a matching id alone means nothing.
+    # The receiver keeps the content id when someone stops our track, so a
+    # matching id alone means nothing.
     device = _FakeDevice()
     device.controller.info = {
         "player_state": "IDLE",
@@ -1650,8 +1652,6 @@ def test_a_youtube_load_logs_the_stream_details(monkeypatch, caplog):
 def test_a_track_the_speaker_refuses_is_logged(monkeypatch, caplog):
     player, listener = _playing_youtube(monkeypatch)
     player._loaded_at = castyt.time.monotonic() - 100
-    device = player._device
-    device.controller.play_media_url.reset_mock()
     caplog.clear()
 
     listener.new_media_status(
@@ -1667,9 +1667,6 @@ def test_a_track_the_speaker_refuses_is_logged(monkeypatch, caplog):
     assert "100." in warnings[0]
     assert "203.0.113.7" not in caplog.text
     assert "secretsig" not in caplog.text
-    device.controller.play_media_url.assert_not_called()
-    assert player.index == 0
-    assert len(player.queue) == 1
 
 
 def test_an_error_for_a_reattached_track_is_logged(caplog):
@@ -1681,7 +1678,7 @@ def test_an_error_for_a_reattached_track_is_logged(caplog):
         _media_status(content_id=_NAVIDROME_STREAM, state="IDLE", idle_reason="ERROR")
     )
 
-    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    assert "unknown time after loading it" in caplog.text
     assert "secrettoken" not in caplog.text
 
 
@@ -1708,3 +1705,236 @@ def test_load_failed_is_logged_off_the_socket_thread(monkeypatch, caplog):
     record = next(r for r in caplog.records if "104" in r.getMessage())
     assert record.levelno == logging.WARNING
     assert record.threadName == "cast-media-status"
+
+
+class _Speaker:
+    """A player on a fake device, where every YouTube resolution gives a new link."""
+
+    def __init__(self, monkeypatch, queue, query=None):
+        self.loads = []
+        links = itertools.count(1)
+        self.resolving = threading.Event()
+        self.may_resolve = threading.Event()
+        self.may_resolve.set()
+        speaker = self
+
+        class StreamInfo(_FakeStreamInfo):
+            def __init__(self, url, cast_info=None):
+                super().__init__(url, cast_info)
+                speaker.resolving.set()
+                assert speaker.may_resolve.wait(5)
+                self.video_url = f"http://yt/{url}?link={next(links)}"
+
+        monkeypatch.setattr(castyt, "StreamInfo", StreamInfo)
+        self.player, self.listener = _player_with_device(monkeypatch)
+        monkeypatch.setattr(self.player, "_start_polling", lambda: None)
+        self.controller = self.player._device.controller
+        self.controller.play_media_url.side_effect = lambda url, current_time=None, **_: (
+            self.loads.append((url, current_time))
+        )
+        self.player._start_queue(queue, query)
+
+    def report(self, idle_reason=None, content_id=None, drain=True):
+        state = "IDLE" if idle_reason else "PLAYING"
+        content_id = content_id or self.loads[-1][0]
+        self.listener.new_media_status(_media_status(content_id, state, idle_reason))
+        if drain:
+            self.player._status_dispatcher.drain()
+
+    def refuse(self, times=1):
+        for _ in range(times):
+            self.report("ERROR")
+
+    def tracks(self):
+        return [url.rpartition("/")[2].partition("?")[0] for url, _ in self.loads]
+
+
+def _yt(*ids):
+    return [{"id": i, "title": i.upper(), "url": i} for i in ids]
+
+
+def test_a_refused_youtube_track_is_retried_with_a_new_link(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="castyt")
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+
+    speaker.refuse()
+
+    assert [url for url, _ in speaker.loads] == ["http://yt/a?link=1", "http://yt/a?link=2"]
+    assert speaker.player.index == 0
+    assert "attempt 2 of 5" in caplog.text
+
+
+def test_a_track_refused_five_times_is_skipped(monkeypatch, caplog):
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+
+    speaker.refuse(times=5)
+
+    assert speaker.tracks() == ["a"] * 5 + ["b"]
+    assert "Giving up on 'A' after 5 attempts" in caplog.text
+
+
+def test_the_next_track_gets_its_own_attempts(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a", "b", "c"))
+    speaker.refuse(times=3)
+
+    speaker.player.skip()
+    speaker.refuse(times=5)
+
+    assert speaker.tracks() == ["a"] * 4 + ["b"] * 5 + ["c"]
+
+
+def test_a_refused_navidrome_track_is_skipped_at_once(monkeypatch, caplog):
+    speaker = _Speaker(monkeypatch, [dict(_NAVIDROME_ENTRY, id="n1"), dict(_NAVIDROME_ENTRY)])
+
+    speaker.refuse()
+
+    assert speaker.tracks() == ["n1", "s1"]
+    assert "Giving up on 'One More Time'" in caplog.text
+
+
+def test_repeated_track_failures_clear_a_queue_that_could_grow_forever(monkeypatch, caplog):
+    speaker = _Speaker(monkeypatch, _yt("a"), query="q")
+    monkeypatch.setattr(
+        castyt, "search_youtube", lambda *a, **k: _yt(f"grown{len(speaker.player.queue)}")
+    )
+
+    speaker.refuse(times=castyt.MAX_FAILED_TRACKS * castyt.MAX_LOAD_ATTEMPTS)
+
+    assert len(set(speaker.tracks())) == castyt.MAX_FAILED_TRACKS
+    assert len(speaker.loads) == castyt.MAX_FAILED_TRACKS * castyt.MAX_LOAD_ATTEMPTS
+    assert speaker.player.queue == []
+    assert speaker.player.query is None
+    assert "clearing the queue" in caplog.text
+
+
+@pytest.mark.parametrize("recover", ["finish", "skip"])
+def test_the_failed_track_count_restarts_when_playback_recovers(monkeypatch, recover):
+    ids = [f"t{n}" for n in range(8)]
+    speaker = _Speaker(monkeypatch, _yt(*ids))
+    failures = castyt.MAX_FAILED_TRACKS - 1
+    speaker.refuse(times=failures * castyt.MAX_LOAD_ATTEMPTS)
+
+    if recover == "finish":
+        speaker.report("FINISHED")
+    else:
+        speaker.player.skip()
+    speaker.refuse(times=failures * castyt.MAX_LOAD_ATTEMPTS)
+
+    assert speaker.tracks()[-1] == ids[2 * failures + 1]
+
+
+def test_a_late_error_for_an_older_link_is_ignored(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+    speaker.refuse()
+
+    speaker.report("ERROR", content_id="http://yt/a?link=1")
+
+    assert len(speaker.loads) == 2
+
+
+def test_an_error_without_content_id_does_not_restart_the_track():
+    player = castyt.Player()
+    player.queue = _yt("a")
+    player.index = 0
+    player._interrupted_at_seconds = 12.3
+    player._play_current_locked = Mock()
+
+    player.new_media_status(_media_status(state="IDLE", idle_reason="ERROR"))
+
+    player._play_current_locked.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (lambda player: player.stop(), ["a"]),
+        (lambda player: player.skip(), ["a", "n"]),
+        (lambda player: player.play_entries([_nav_entry("s1")], "x"), ["a", "s1"]),
+        (lambda player: player.announce("http://host/hi.mp3"), ["a", "hi.mp3"]),
+    ],
+    ids=["stop", "skip", "play", "announce"],
+)
+def test_a_command_during_a_retry_does_not_wait_and_wins(monkeypatch, command, expected):
+    speaker = _Speaker(monkeypatch, _yt("a") + [_nav_entry("n")])
+    speaker.resolving.clear()
+    speaker.may_resolve.clear()
+    speaker.report("ERROR", drain=False)
+    assert speaker.resolving.wait(5), "the refused track was not resolved again"
+
+    caller = threading.Thread(target=command, args=(speaker.player,), daemon=True)
+    caller.start()
+    caller.join(2)
+    blocked = caller.is_alive()
+    speaker.may_resolve.set()
+    caller.join(5)
+    speaker.player._status_dispatcher.drain()
+
+    assert not blocked, "the command waited for yt-dlp"
+    assert speaker.tracks() == expected
+
+
+def test_a_refused_resume_is_retried_from_the_same_position(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a"))
+    speaker.report()
+    speaker.player._track_started_at -= 60
+    speaker.player.announce("http://host/hi.mp3")
+    speaker.report("FINISHED")
+    resumed_at = speaker.loads[-1][1]
+
+    speaker.refuse(times=2)
+
+    assert resumed_at == pytest.approx(60, abs=1)
+    assert [position for _, position in speaker.loads[-2:]] == [resumed_at, resumed_at]
+
+
+def test_an_error_mid_track_continues_from_where_it_stopped(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+    speaker.report()
+    speaker.player._track_started_at -= 60
+
+    speaker.refuse()
+
+    assert speaker.tracks() == ["a", "a"]
+    assert speaker.loads[-1][1] == pytest.approx(60, abs=1)
+
+
+def test_a_track_that_keeps_breaking_mid_play_runs_out_of_attempts(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+
+    for _ in range(castyt.MAX_LOAD_ATTEMPTS):
+        speaker.report()
+        speaker.refuse()
+
+    assert speaker.tracks() == ["a"] * castyt.MAX_LOAD_ATTEMPTS + ["b"]
+
+
+def test_retries_record_one_play(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(storage, "record_play", lambda query, id: recorded.append(id))
+    speaker = _Speaker(monkeypatch, _yt("a"), query="q")
+
+    speaker.refuse(times=3)
+
+    assert len(speaker.loads) == 4
+    assert recorded == ["a"]
+
+
+def test_a_retry_that_cannot_be_resolved_moves_on(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a") + [_nav_entry("s1")])
+    monkeypatch.setattr(castyt, "StreamInfo", Mock(side_effect=CastError("gone")))
+
+    speaker.refuse()
+
+    assert speaker.tracks() == ["a", "s1"]
+
+
+def test_an_unreachable_speaker_during_a_retry_keeps_the_queue(monkeypatch):
+    speaker = _Speaker(monkeypatch, _yt("a", "b"))
+    speaker.player._device = None
+    monkeypatch.setattr(castyt, "_get_device", Mock(side_effect=castyt.DeviceUnavailable("nope")))
+
+    speaker.refuse()
+
+    assert len(speaker.loads) == 1
+    assert speaker.player.index == 0
+    assert len(speaker.player.queue) == 2
